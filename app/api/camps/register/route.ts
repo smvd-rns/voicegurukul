@@ -9,6 +9,7 @@ import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import bcrypt from 'bcryptjs';
 import { sendCampDevoteeWelcomeAccountEmail, sendCampTransferPendingPocEmail } from '@/lib/utils/email';
 import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
+import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 
 export async function POST(req: NextRequest) {
   let body: any = null;
@@ -79,7 +80,19 @@ export async function POST(req: NextRequest) {
     // 1.8 Enforce Uniqueness by Camp Event + Camp Track:
     // A devotee can register for multiple different tracks (e.g., 'Nistha' and later 'Royal') in the same camp,
     // but cannot register for the SAME track in this camp more than once.
-    const seenBatchKeys = new Set<string>();
+    //
+    // A. Reject internal duplicates within the submitted batch
+    const batchCheck = checkBatchInternalDuplicates(entries);
+    if (batchCheck.hasDuplicate) {
+      if (paymentMethod === 'RAZORPAY' && razorpay_payment_id) {
+        console.warn(`[Camp Register] Batch duplicate warning: ${batchCheck.errorMessage}, but payment ${razorpay_payment_id} was already completed. Permitting pass creation with audit note.`);
+      } else {
+        return NextResponse.json({
+          error: batchCheck.errorMessage
+        }, { status: 400 });
+      }
+    }
+
     for (const entry of entries) {
       const entryName = entry.participant_name || entry.participantName || entry.poc_name || 'Participant';
       const entryTrack = (entry.camp_track || entry.campTrack || '').trim();
@@ -88,42 +101,22 @@ export async function POST(req: NextRequest) {
       const entryPhone = rawPhone.replace(/[^0-9]/g, '').slice(-10);
 
       if (entryTrack) {
-        // A. Reject internal duplicates within the submitted batch
-        const batchKeyEmail = entryEmail ? `${entryEmail}:::${entryTrack.toLowerCase()}` : '';
-        const batchKeyPhone = entryPhone ? `${entryPhone}:::${entryTrack.toLowerCase()}` : '';
-        if ((batchKeyEmail && seenBatchKeys.has(batchKeyEmail)) || (batchKeyPhone && seenBatchKeys.has(batchKeyPhone))) {
-          return NextResponse.json({
-            error: `Duplicate entry in batch: "${entryName}" is listed more than once for the "${entryTrack}" track.`
-          }, { status: 400 });
-        }
-        if (batchKeyEmail) seenBatchKeys.add(batchKeyEmail);
-        if (batchKeyPhone) seenBatchKeys.add(batchKeyPhone);
-
         // B. Check against database for existing active registrations
-        const dupParams: any[] = [campId, entryTrack.toLowerCase()];
-        const matchConditions: string[] = [];
-        if (entryEmail) {
-          dupParams.push(entryEmail);
-          matchConditions.push(`LOWER(email) = $${dupParams.length}`);
-        }
-        if (entryPhone) {
-          dupParams.push(entryPhone);
-          matchConditions.push(`RIGHT(whatsapp, 10) = $${dupParams.length}`);
-        }
+        const existingReg = await findExistingCampTrackRegistration(
+          query,
+          campId,
+          entryTrack,
+          entryName,
+          entryEmail,
+          entryPhone
+        );
 
-        if (matchConditions.length > 0) {
-          const dupRes = await query(
-            `SELECT id, participant_name, camp_track 
-             FROM camp_registrations 
-             WHERE camp_id = $1 
-               AND LOWER(camp_track) = $2
-               AND is_cancelled IS NOT TRUE 
-               AND payment_status != 'failed'
-               AND (${matchConditions.join(' OR ')})
-             LIMIT 1`,
-            dupParams
-          );
-          if (dupRes.rows.length > 0) {
+        if (existingReg) {
+          // Post-payment fail-safe: If online payment was already completed on Razorpay, never drop the paid transaction
+          if (paymentMethod === 'RAZORPAY' && razorpay_payment_id) {
+            console.warn(`[Camp Register] Duplicate detected post-payment: devotee "${entryName}" on track "${entryTrack}", but payment ${razorpay_payment_id} was already completed on gateway. Creating pass with audit note.`);
+            entry._duplicateWarning = `Duplicate track warning: participant "${entryName}" matched existing registration (${existingReg.id}) for track "${entryTrack}". Pass granted under completed online payment ${razorpay_payment_id}.`;
+          } else {
             return NextResponse.json({
               error: `"${entryName}" is already registered for track "${entryTrack}" in this camp. Duplicate registration rejected.`
             }, { status: 400 });
@@ -810,7 +803,7 @@ export async function POST(req: NextRequest) {
         entry.hotel_receipt_url || entry.hotelReceiptUrl || null,
         entry.hotel_name || entry.hotelName || null,
         paymentMethod === 'RAZORPAY' ? new Date() : null,
-        paymentMethod === 'RAZORPAY' ? (entry._roleWarning || entry._centerWarning || entry._roundsWarning ? 'Razorpay (Restriction Flagged)' : 'Razorpay') : null
+        paymentMethod === 'RAZORPAY' ? (entry._roleWarning || entry._centerWarning || entry._roundsWarning || entry._duplicateWarning ? 'Razorpay (Restriction Flagged)' : 'Razorpay') : null
       ];
 
       const res = await query(sql, values);

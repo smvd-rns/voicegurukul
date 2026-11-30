@@ -114,8 +114,24 @@ export async function POST(request: Request) {
 
             // B. Users to ADD (in new list but not in current)
             const toAdd = newUserIds.filter(id => !currentIds.includes(id));
-            // C. Users to REMOVE (in current but not in new list)
-            const toRemove = currentIds.filter(id => !newUserIds.includes(id));
+
+            // C. Users to REMOVE: anyone in currentIds OR any user in this center holding roleNum who is NOT in newUserIds
+            const centerName = (centerInfo?.name || '').trim();
+            const { data: centerUsersWithRole } = centerName
+                ? await supabase
+                    .from('users')
+                    .select('id, role')
+                    .ilike('current_center', centerName)
+                : { data: [] as any[] };
+
+            const dbHolderIds = (centerUsersWithRole || [])
+                .filter((u: any) => {
+                    const rArr = Array.isArray(u.role) ? u.role : [u.role];
+                    return rArr.some((r: any) => Number(r) === roleNum);
+                })
+                .map((u: any) => u.id);
+
+            const toRemove = Array.from(new Set([...currentIds, ...dbHolderIds])).filter(id => !newUserIds.includes(id));
 
             // D. Remove role from revoked users
             for (const uid of toRemove) {
@@ -123,6 +139,7 @@ export async function POST(request: Request) {
                 if (oldUser) {
                     let oldRoles = Array.isArray(oldUser.role) ? oldUser.role : [oldUser.role];
                     const filtered = oldRoles.map((r: any) => Number(r)).filter((r: number) => r !== roleNum);
+                    if (filtered.length === 0) filtered.push(1);
                     await supabase.from('users').update({ role: filtered, updated_at: new Date().toISOString() }).eq('id', uid);
                 }
             }

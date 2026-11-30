@@ -2017,7 +2017,12 @@ function CampDashboardContent() {
       rounds: formData.rounds !== undefined && formData.rounds !== null ? String(formData.rounds) : '0',
       is_manual_entry: isManager && entryMode === 'manual',
       isManualEntry: isManager && entryMode === 'manual',
-      email: (formData.email || (selectedDevoteeId ? centerDevotees.find(d => d.id === selectedDevoteeId)?.email : '') || userData?.email || '').trim().toLowerCase(),
+      email: (
+        formData.email ||
+        (selectedDevoteeId ? centerDevotees.find(d => d.id === selectedDevoteeId)?.email : '') ||
+        (!isManager ? userData?.email : '') ||
+        ''
+      ).trim().toLowerCase(),
       dob: formData.dob || '',
       birth_date: formData.dob || '',
       introduced_to_kc_in: formData.introducedToKcSince || '',

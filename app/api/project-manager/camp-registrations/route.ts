@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getAuthUserFromRequest } from '@/lib/supabase/admin';
 import { getCenterAliases, isCenterMatch } from '@/lib/center-utils';
+import { isSameDevotee, cleanPhone10, cleanEmail } from '@/lib/utils/camp-duplicate-check';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,13 +113,42 @@ export async function GET(req: NextRequest) {
       }, { status: 403 });
     }
 
-    // 5. Gather aliases for target center to ensure 100% match coverage
+    // 5. Gather aliases for target center to ensure 100% match coverage (case-insensitive)
     const targetAliases = getCenterAliases(targetCenterName);
     if (!targetAliases.includes(targetCenterName)) {
       targetAliases.push(targetCenterName);
     }
+    const lowerAliases = Array.from(new Set(targetAliases.map(a => a.trim().toLowerCase()).filter(Boolean)));
 
-    // 6. Query camp_registrations joined with camps for this center
+    // 6. Query verified/approved devotees belonging to this center from users table FIRST
+    const usersRes = await query(`
+      SELECT 
+        u.id,
+        u.name,
+        u.email,
+        u.phone,
+        u.birth_date,
+        u.ashram,
+        u.counselor,
+        u.current_center,
+        u.center,
+        u.hierarchy
+      FROM users u
+      WHERE u.verification_status = 'approved'
+        AND (
+          LOWER(TRIM(COALESCE(u.current_center, ''))) = ANY($1::text[])
+          OR LOWER(TRIM(COALESCE(u.center, ''))) = ANY($1::text[])
+          OR LOWER(TRIM(COALESCE(u.hierarchy->>'currentCenter', ''))) = ANY($1::text[])
+          OR LOWER(TRIM(COALESCE(u.hierarchy->>'center', ''))) = ANY($1::text[])
+        )
+      ORDER BY u.name ASC
+    `, [lowerAliases]);
+
+    const centerUserEmails = Array.from(new Set(usersRes.rows.map((u: any) => cleanEmail(u.email)).filter(Boolean)));
+    const centerUserPhones = Array.from(new Set(usersRes.rows.map((u: any) => cleanPhone10(u.phone)).filter(p => p.length >= 10)));
+    const centerUserNames = Array.from(new Set(usersRes.rows.map((u: any) => (u.name || '').trim().toLowerCase()).filter(Boolean)));
+
+    // 7. Query camp_registrations joined with camps for this center OR matching this center's devotees
     let sql = `
       SELECT 
         cr.id,
@@ -160,23 +190,26 @@ export async function GET(req: NextRequest) {
       FROM camp_registrations cr
       JOIN camps c ON c.id = cr.camp_id
       WHERE (
-        cr.current_center = ANY($1::text[])
-        OR cr.voice_name = ANY($1::text[])
+        LOWER(TRIM(COALESCE(cr.current_center, ''))) = ANY($1::text[])
+        OR LOWER(TRIM(COALESCE(cr.voice_name, ''))) = ANY($1::text[])
+        OR LOWER(TRIM(COALESCE(cr.email, ''))) = ANY($2::text[])
+        OR RIGHT(REGEXP_REPLACE(COALESCE(cr.whatsapp, ''), '[^0-9]', '', 'g'), 10) = ANY($3::text[])
+        OR LOWER(TRIM(COALESCE(cr.participant_name, ''))) = ANY($4::text[])
       )
     `;
-    const params: any[] = [targetAliases];
+    const params: any[] = [lowerAliases, centerUserEmails, centerUserPhones, centerUserNames];
 
     if (campFilter) {
-      sql += ` AND cr.camp_id = $2`;
+      sql += ` AND cr.camp_id = $5`;
       params.push(campFilter);
     }
 
     sql += ` ORDER BY cr.created_at DESC`;
 
     const registrationsRes = await query(sql, params);
-    const registrations = registrationsRes.rows;
+    const allCandidateRegs = registrationsRes.rows;
 
-    // 7. Query active camps so camp filter is populated even with 0 registrations
+    // 8. Query active camps so camp filter is populated even with 0 registrations
     const activeCampsRes = await query(`
       SELECT id, title, slug, start_date AS "startDate", end_date AS "endDate", venue, status
       FROM camps
@@ -184,61 +217,61 @@ export async function GET(req: NextRequest) {
       ORDER BY start_date ASC
     `);
 
-    // 8. Query verified/approved devotees belonging to this center from users table
-    const usersRes = await query(`
-      SELECT 
-        u.id,
-        u.name,
-        u.email,
-        u.phone,
-        u.birth_date,
-        u.ashram,
-        u.counselor,
-        u.current_center,
-        u.center,
-        u.hierarchy
-      FROM users u
-      WHERE u.verification_status = 'approved'
-        AND (
-          u.current_center = ANY($1::text[])
-          OR u.center = ANY($1::text[])
-          OR u.hierarchy->>'currentCenter' = ANY($1::text[])
-          OR u.hierarchy->>'center' = ANY($1::text[])
-        )
-      ORDER BY u.name ASC
-    `, [targetAliases]);
-
-    // Map registrations by email and phone for matching
-    const regsByEmail = new Map<string, any>();
-    const regsByPhone = new Map<string, any>();
-    for (const r of registrations) {
-      if (r.email) regsByEmail.set(r.email.trim().toLowerCase(), r);
-      const p = String(r.whatsapp || '').replace(/[^0-9]/g, '').slice(-10);
-      if (p) regsByPhone.set(p, r);
-    }
+    const regBelongsToCenterByField = (r: any) => {
+      const c1 = (r.current_center || '').trim().toLowerCase();
+      const c2 = (r.voice_name || '').trim().toLowerCase();
+      return lowerAliases.includes(c1) || lowerAliases.includes(c2);
+    };
 
     const mergedAttendees: any[] = [];
     const matchedRegIds = new Set<string>();
 
+    // Pass 1: Match center users against registrations by intelligent devotee identity (Name + Email/Phone)
     for (const u of usersRes.rows) {
-      const em = (u.email || '').trim().toLowerCase();
-      const ph = String(u.phone || '').replace(/[^0-9]/g, '').slice(-10);
-      const reg = (em && regsByEmail.get(em)) || (ph && regsByPhone.get(ph)) || null;
+      const em = cleanEmail(u.email);
+      const ph = cleanPhone10(u.phone);
+
+      const userMatches = allCandidateRegs.filter((r: any) =>
+        isSameDevotee(u.name, em, ph, r.participant_name, r.email, r.whatsapp)
+      );
+
+      // Fallback: if no name-aware match, check unique email/phone match ONLY for registrations belonging to this center
+      let finalMatches = userMatches;
+      if (finalMatches.length === 0) {
+        const contactMatches = allCandidateRegs.filter((r: any) => {
+          if (!regBelongsToCenterByField(r)) return false;
+          const rEm = cleanEmail(r.email);
+          const rPh = cleanPhone10(r.whatsapp);
+          const contactHit = (em && rEm === em) || (ph.length >= 10 && rPh === ph);
+          if (!contactHit) return false;
+          // Ensure this registration isn't a closer name match for another user in this center
+          const betterOwner = usersRes.rows.some((otherU: any) =>
+            otherU.id !== u.id &&
+            isSameDevotee(otherU.name, otherU.email, otherU.phone, r.participant_name, r.email, r.whatsapp)
+          );
+          return !betterOwner;
+        });
+        finalMatches = contactMatches;
+      }
 
       const calcAge = u.birth_date
         ? Math.floor((Date.now() - new Date(u.birth_date).getTime()) / (365.25 * 24 * 3600 * 1000))
         : null;
 
-      if (reg) {
-        matchedRegIds.add(reg.id);
-        mergedAttendees.push({
-          ...reg,
-          devotee_id: u.id,
-          is_registered: true,
-          gender: reg.gender || (u.ashram === 'Brahmachari' ? 'Male' : 'Devotee'),
-          age: reg.age || calcAge,
-          counselor_name: reg.counselor_name || u.counselor || u.hierarchy?.counselor,
-        });
+      if (finalMatches.length > 0) {
+        // Prefer active (non-cancelled) registrations first
+        const sortedMatches = [...finalMatches].sort((a, b) => Number(Boolean(a.is_cancelled)) - Number(Boolean(b.is_cancelled)));
+        for (const reg of sortedMatches) {
+          matchedRegIds.add(reg.id);
+          mergedAttendees.push({
+            ...reg,
+            devotee_id: u.id,
+            is_registered: true,
+            gender: reg.gender || (u.ashram === 'Brahmachari' ? 'Male' : 'Devotee'),
+            age: reg.age || calcAge,
+            counselor_name: reg.counselor_name || u.counselor || u.hierarchy?.counselor,
+          });
+        }
       } else {
         mergedAttendees.push({
           id: `unreg-${u.id}`,
@@ -262,7 +295,8 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Any registrations not matched to existing user record
+    // Pass 2: Any center registrations not matched to an existing user record (e.g., manual/guest entries for this center)
+    const registrations = allCandidateRegs.filter((r: any) => regBelongsToCenterByField(r) || matchedRegIds.has(r.id));
     for (const r of registrations) {
       if (!matchedRegIds.has(r.id)) {
         mergedAttendees.push({

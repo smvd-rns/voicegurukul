@@ -3,6 +3,7 @@ import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
 import { calculateDynamicCampCost } from '@/lib/camp-cost';
 import { userHasEligibleRole } from '@/lib/utils/roles';
+import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 
 export async function POST(req: NextRequest) {
   try {
@@ -54,6 +55,13 @@ export async function POST(req: NextRequest) {
     }
 
     // --- Strict Pre-flight Validation: Prevent charging Razorpay if any participant is ineligible ---
+    const batchCheck = checkBatchInternalDuplicates(entriesList);
+    if (batchCheck.hasDuplicate) {
+      return NextResponse.json({
+        error: `${batchCheck.errorMessage} Payment cannot be initiated.`
+      }, { status: 400 });
+    }
+
     const trackFees = camp.special_waivers?.track_fees || [];
     const eligibleCenters: string[] = Array.isArray(camp.eligible_centers) ? camp.eligible_centers : [];
 
@@ -65,6 +73,20 @@ export async function POST(req: NextRequest) {
       const entryPhone = rawPhone.replace(/[^0-9]/g, '').slice(-10);
 
       if (entryTrack) {
+        // 0. Pre-Flight Duplicate Check: Never charge Razorpay if devotee already registered for this track
+        const existingReg = await findExistingCampTrackRegistration(
+          query,
+          campId,
+          entryTrack,
+          entryName,
+          entryEmail,
+          entryPhone
+        );
+        if (existingReg) {
+          return NextResponse.json({
+            error: `"${entryName}" is already registered for track "${entryTrack}" in this camp. Payment cannot be initiated.`
+          }, { status: 400 });
+        }
         const trackFeeObj = trackFees.find((tf: any) => tf.track?.toLowerCase() === entryTrack.toLowerCase());
 
         // 1. Min rounds requirement

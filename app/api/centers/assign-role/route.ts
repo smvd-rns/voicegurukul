@@ -46,8 +46,9 @@ export async function POST(request: Request) {
         }
 
         // 4. Validate Target Roles
-        // PMs can only assign/revoke specific roles: 1 (Student/Devotee), 17, 22-29
-        const MANAGEABLE_ROLES = [1, 17, 22, 23, 24, 25, 26, 27, 28, 29];
+        // PMs can assign/revoke center operational roles (excluding Grihstha Counselor 31)
+        const MANAGEABLE_ROLES = [1, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33];
+        const MULTI_USER_ROLES = [23, 25, 26, 32, 33]; // Preaching Coordinator, Mentor, Frontliner, Easy Incharge, Prerna Incharge
 
         // Ensure all requested roles are within the manageable set
         const invalidRoles = roles.filter(r => !MANAGEABLE_ROLES.includes(Number(r)));
@@ -154,6 +155,9 @@ export async function POST(request: Request) {
 
         if (targetCenterName) {
             const roleToColumnMap: Record<number, string> = {
+                17: 'oc_id',
+                20: 'care_giver_id',
+                21: 'youth_preacher_id',
                 22: 'internal_manager_id',
                 23: 'preaching_coordinator_id',
                 24: 'morning_program_in_charge_id',
@@ -162,7 +166,9 @@ export async function POST(request: Request) {
                 27: 'accountant_id',
                 28: 'kitchen_head_id',
                 29: 'study_in_charge_id',
-                17: 'oc_id'
+                30: 'event_admin_id',
+                32: 'easy_incharge_id',
+                33: 'prerna_incharge_id'
             };
 
             const { data: syncTargetUser } = await supabase
@@ -171,25 +177,51 @@ export async function POST(request: Request) {
                 .eq('id', userId)
                 .single();
 
-            // We need the center ID to update it. We found the center name earlier.
-            // Let's fetch the ID.
+            // Fetch center ID and existing multi-user arrays
             const { data: centerData, error: centerError } = await supabase
                 .from('centers')
-                .select('id')
+                .select('*')
                 .ilike('name', (syncTargetUser?.current_center || syncTargetUser?.hierarchy?.currentCenter?.name || syncTargetUser?.hierarchy?.currentCenter || '').trim())
-                .single();
+                .single() as { data: any; error: any };
 
             if (centerData && !centerError) {
                 const centerId = centerData.id;
                 const updates: any = {};
 
-                // Handle Removed Roles (Set to NULL)
+                const parseIds = (raw: any): string[] => {
+                    if (Array.isArray(raw)) return raw;
+                    if (typeof raw === 'string') {
+                        try { return JSON.parse(raw || '[]'); } catch { return []; }
+                    }
+                    return [];
+                };
+
+                // Handle Removed Roles
                 for (const role of removedRoles) {
                     const col = roleToColumnMap[role];
-                    if (col) {
-                        const nameCol = col.replace('_id', '_name');
-                        // Only nullify if THIS user is currently the one assigned
-                        // We will execute a query: UPDATE centers SET col = NULL, nameCol = NULL WHERE id = centerId AND col = userId
+                    if (!col) continue;
+                    const nameCol = col.replace('_id', '_name');
+
+                    if (MULTI_USER_ROLES.includes(role)) {
+                        const idsCol = col.replace('_id', '_ids');
+                        const namesCol = col.replace('_id', '_names');
+                        const currentIds = parseIds(centerData[idsCol]);
+                        const currentNames = parseIds(centerData[namesCol]);
+                        const idx = currentIds.indexOf(userId);
+                        if (idx !== -1) {
+                            const nextIds = currentIds.filter((id) => id !== userId);
+                            const nextNames = currentNames.filter((_, i) => i !== idx);
+                            updates[idsCol] = nextIds;
+                            updates[namesCol] = nextNames;
+                            centerData[idsCol] = nextIds;
+                            centerData[namesCol] = nextNames;
+                            if (centerData[col] === userId) {
+                                updates[col] = nextIds[0] || null;
+                                updates[nameCol] = nextNames[0] || null;
+                            }
+                        }
+                    } else {
+                        // Single-user role: only nullify if THIS user is currently the one assigned
                         await supabase
                             .from('centers')
                             .update({ [col]: null, [nameCol]: null })
@@ -198,22 +230,35 @@ export async function POST(request: Request) {
                     }
                 }
 
-                // Handle Added Roles (Set to UserId)
-                // Also need to revoke from OLD user if someone else held it
+                // Handle Added Roles
                 for (const role of addedRoles) {
                     const col = roleToColumnMap[role];
-                    if (col) {
-                        // 1. Find if anyone else has this role in this center
-                        const { data: existingHolder } = await supabase
-                            .from('centers')
-                            .select(col)
-                            .eq('id', centerId)
-                            .single();
+                    if (!col) continue;
+                    const nameCol = col.replace('_id', '_name');
 
-                        const oldUserId = existingHolder ? (existingHolder as any)[col] : null;
+                    if (MULTI_USER_ROLES.includes(role)) {
+                        // Multi-user role: append to _ids/_names WITHOUT revoking from existing holders
+                        const idsCol = col.replace('_id', '_ids');
+                        const namesCol = col.replace('_id', '_names');
+                        const currentIds = parseIds(centerData[idsCol]);
+                        const currentNames = parseIds(centerData[namesCol]);
+                        if (!currentIds.includes(userId)) {
+                            const nextIds = [...currentIds, userId];
+                            const nextNames = [...currentNames, syncTargetUser?.name || ''];
+                            updates[idsCol] = nextIds;
+                            updates[namesCol] = nextNames;
+                            centerData[idsCol] = nextIds;
+                            centerData[namesCol] = nextNames;
+                        }
+                        if (!centerData[col]) {
+                            updates[col] = userId;
+                            updates[nameCol] = syncTargetUser?.name || '';
+                        }
+                    } else {
+                        // Single-user role: revoke from old holder if someone else held it
+                        const oldUserId = centerData[col] || null;
 
                         if (oldUserId && oldUserId !== userId) {
-                            // Revoke role from old user
                             const { data: oldUser } = await supabase.from('users').select('role').eq('id', oldUserId).single();
                             if (oldUser) {
                                 let oldUserRoles = oldUser.role || [];
@@ -228,11 +273,8 @@ export async function POST(request: Request) {
                             }
                         }
 
-                        // 2. Assign to new user in centers table
                         updates[col] = userId;
-                        // Also update the name column
-                        const nameCol = col.replace('_id', '_name');
-                        updates[nameCol] = syncTargetUser?.name || ''; // Use the name from the fetched user profile
+                        updates[nameCol] = syncTargetUser?.name || '';
                     }
                 }
 

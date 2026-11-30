@@ -72,8 +72,8 @@ const MANAGEABLE_ROLES = [
     { label: 'Prerna Incharge', value: 33 },
 ];
 
-// Roles a Project Manager is allowed to assign at center level (matches Service Team roles)
-const PM_ASSIGNABLE_ROLE_IDS = [1, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
+// Roles a Project Manager is allowed to assign at center level (matches Service Team roles, excluding Grihstha Counselor)
+const PM_ASSIGNABLE_ROLE_IDS = [1, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33];
 
 const CENTER_POST_OPTIONS = MANAGEABLE_ROLES.filter(r =>
     PM_ASSIGNABLE_ROLE_IDS.includes(r.value as number)
@@ -254,11 +254,31 @@ const RoleMultiSelect = ({
                     className="bg-white rounded-xl shadow-xl border border-gray-100 overflow-hidden animate-in fade-in zoom-in-95"
                     style={dropdownStyles}
                 >
-                    <div className="p-2 border-b border-gray-50 bg-gray-50/50 flex-shrink-0">
-                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest px-2 pb-1">Select Roles</p>
+                    <div className="p-2 border-b border-gray-100 bg-gray-50/70 flex items-center justify-between flex-shrink-0">
+                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest px-2">
+                            Select Roles {selectedRoles.filter(r => r !== 1).length > 0 ? `(${selectedRoles.filter(r => r !== 1).length})` : ''}
+                        </p>
+                        {selectedRoles.some(r => r !== 1) && (
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedRoles([1]);
+                                }}
+                                className="text-[10px] font-bold text-rose-600 hover:text-rose-700 px-2 py-0.5 rounded hover:bg-rose-50 transition-colors"
+                            >
+                                Clear
+                            </button>
+                        )}
                     </div>
                     <div className="overflow-y-auto p-1 custom-scrollbar flex-1 min-h-0">
-                        {options.map(option => {
+                        {[...options].sort((a, b) => {
+                            if (a.value === 1) return -1;
+                            if (b.value === 1) return 1;
+                            const aChecked = currentRoles.includes(a.value) ? 0 : 1;
+                            const bChecked = currentRoles.includes(b.value) ? 0 : 1;
+                            return aChecked - bChecked;
+                        }).map(option => {
                             const isSelected = selectedRoles.includes(option.value);
                             return (
                                 <div
@@ -537,6 +557,8 @@ export default function ProjectManagerDashboard() {
     // Role Assignment Modal
     // Role Assignment
     const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
+    const [openMultiRole, setOpenMultiRole] = useState<number | null>(null);
+    const [multiRoleSearch, setMultiRoleSearch] = useState<string>('');
     // Removed modal state: showAssignModal, assignRoles, selectedUser
 
     // View User Modal
@@ -2744,155 +2766,286 @@ export default function ProjectManagerDashboard() {
                         </div>
                     </div>
                 )}
-                {activeTab === 'service-team' && (
-                    <div className="space-y-6">
-                        <div className="bg-white rounded-[2rem] shadow-xl shadow-gray-100/50 border border-teal-100/50 overflow-hidden relative">
-                            {/* Header Background */}
-                            <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-br from-teal-500/5 to-emerald-500/5 pointer-events-none" />
+                {activeTab === 'service-team' && (() => {
+                    const serviceRoles = MANAGEABLE_ROLES.filter(
+                        (r): r is { label: string; value: number } =>
+                            typeof r.value === 'number' && r.value >= 17 && r.value !== 31
+                    );
+                    const multiUserRoleIds = [23, 25, 26, 32, 33];
 
-                            <div className="p-8 relative">
-                                <div className="flex items-center gap-4 mb-8">
-                                    <div className="p-3 bg-teal-50 rounded-2xl">
-                                        <ShieldCheck className="h-8 w-8 text-teal-600 stroke-[1.5px]" />
+                    const getRoleIds = (roleVal: number): string[] => {
+                        const isMulti = multiUserRoleIds.includes(roleVal);
+                        const singleCol = roleToColumnMap[roleVal];
+                        const singleId = singleCol ? (currentCenterData as any)?.[singleCol] : null;
+
+                        if (!isMulti) {
+                            if (singleId) return [singleId];
+                            const matchedUser = users.find(u => {
+                                const rArr = Array.isArray(u.role) ? u.role : [u.role];
+                                return rArr.some((r: any) => Number(r) === roleVal);
+                            });
+                            return matchedUser ? [matchedUser.id] : [];
+                        }
+
+                        const idsCol = singleCol?.replace('_id', '_ids');
+                        const rawIds = idsCol ? (currentCenterData as any)?.[idsCol] : null;
+                        let centerIds: string[] = [];
+                        if (Array.isArray(rawIds)) {
+                            centerIds = rawIds;
+                        } else if (typeof rawIds === 'string') {
+                            try { centerIds = JSON.parse(rawIds || '[]'); } catch { centerIds = []; }
+                        }
+
+                        // Merge with legacy single-ID column and center users who hold this role in users.role
+                        const userIdsWithRole = users
+                            .filter(u => {
+                                const rArr = Array.isArray(u.role) ? u.role : [u.role];
+                                return rArr.some((r: any) => Number(r) === roleVal);
+                            })
+                            .map(u => u.id);
+
+                        return Array.from(new Set([
+                            ...centerIds,
+                            ...(singleId ? [singleId] : []),
+                            ...userIdsWithRole,
+                        ].filter(Boolean)));
+                    };
+
+                    const filledCount = serviceRoles.filter(r => getRoleIds(r.value).length > 0).length;
+                    const openCount = serviceRoles.length - filledCount;
+                    const totalAssignments = serviceRoles.reduce((acc, r) => acc + getRoleIds(r.value).length, 0);
+
+                    const getInitials = (name: string) => {
+                        return (name || 'U')
+                            .split(' ')
+                            .filter(Boolean)
+                            .slice(0, 2)
+                            .map(w => w[0]?.toUpperCase())
+                            .join('') || 'U';
+                    };
+
+                    return (
+                        <div className="space-y-6">
+                            <div className="bg-white rounded-[2rem] shadow-xl shadow-slate-200/40 border border-slate-200/80 overflow-hidden">
+                                {/* Header Banner */}
+                                <div className="px-6 py-6 sm:px-8 sm:py-7 bg-gradient-to-r from-teal-50/80 via-emerald-50/40 to-white border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                                    <div className="flex items-center gap-4">
+                                        <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center shadow-lg shadow-teal-600/20 shrink-0">
+                                            <ShieldCheck className="h-6 w-6 stroke-[1.8px]" />
+                                        </div>
+                                        <div>
+                                            <h3 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Service Team Structure</h3>
+                                            <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
+                                                Operational leadership &amp; service roles for <span className="text-teal-700 font-bold">{currentCenter}</span>
+                                            </p>
+                                        </div>
                                     </div>
-                                    <div>
-                                        <h3 className="text-2xl font-black text-gray-900 tracking-tight">Service Team Structure</h3>
-                                        <p className="text-gray-500 font-medium mt-1">Manage operational roles for {currentCenter}</p>
+
+                                    {/* Quick Summary Pills */}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <div className="px-3 py-1.5 rounded-xl bg-white border border-teal-200/80 shadow-xs flex items-center gap-2">
+                                            <span className="w-2 h-2 rounded-full bg-teal-500" />
+                                            <span className="text-xs font-bold text-slate-700">{filledCount} Filled</span>
+                                        </div>
+                                        <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 shadow-xs flex items-center gap-2">
+                                            <span className="w-2 h-2 rounded-full bg-slate-300" />
+                                            <span className="text-xs font-bold text-slate-500">{openCount} Open</span>
+                                        </div>
+                                        <div className="px-3 py-1.5 rounded-xl bg-teal-600 text-white shadow-xs flex items-center gap-1.5">
+                                            <Users className="w-3.5 h-3.5" />
+                                            <span className="text-xs font-bold">{totalAssignments} Assigned</span>
+                                        </div>
                                     </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                    {MANAGEABLE_ROLES.filter((r): r is { label: string; value: number } => typeof r.value === 'number' && r.value >= 17).map((role) => {
-                                        const isMultiUser = [23, 25, 26, 31, 32, 33].includes(role.value);
-                                        const idsCol = roleToColumnMap[role.value]?.replace('_id', '_ids');
-
-                                        // Multi-user: read from _ids array (jsonb col — may be string or array)
-                                        const rawIds = isMultiUser ? (currentCenterData as any)?.[idsCol] : null;
-                                        const currentIds: string[] = isMultiUser
-                                            ? (Array.isArray(rawIds) ? rawIds : (typeof rawIds === 'string' ? JSON.parse(rawIds || '[]') : []))
-                                            : [];
-
-                                        // Single-user: read legacy single ID column
-                                        const currentHolderId = !isMultiUser
-                                            ? ((currentCenterData as any)?.[roleToColumnMap[role.value]] || '')
-                                            : '';
-
+                                {/* 3-Column Role Cards Grid with High-Contrast Color Combination */}
+                                <div className="p-5 sm:p-8 bg-slate-200/70 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                                    {serviceRoles.map((role) => {
+                                        const isMultiUser = multiUserRoleIds.includes(role.value);
+                                        const currentIds = getRoleIds(role.value);
+                                        const currentHolderId = !isMultiUser ? (currentIds[0] || '') : '';
                                         const currentHolderName = !isMultiUser
-                                            ? ((currentCenterData as any)?.[roleToColumnMap[role.value]?.replace('_id', '_name')] || '')
+                                            ? ((currentCenterData as any)?.[roleToColumnMap[role.value]?.replace('_id', '_name')] ||
+                                                users.find(u => u.id === currentHolderId)?.name || '')
                                             : '';
+                                        const isActive = currentIds.length > 0;
+                                        const isExpanded = isMultiUser && openMultiRole === role.value;
 
-                                        const isActive = isMultiUser ? currentIds.length > 0 : !!currentHolderId;
+                                        const filteredUsers = isExpanded && multiRoleSearch.trim()
+                                            ? users.filter(u => u.name.toLowerCase().includes(multiRoleSearch.trim().toLowerCase()))
+                                            : users;
 
                                         return (
-                                            <div key={role.value} className="bg-gray-50/50 rounded-2xl border border-gray-100 p-5 hover:bg-white hover:shadow-lg hover:shadow-teal-500/5 transition-all duration-300 group">
-                                                <div className="flex justify-between items-start mb-4">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors ${isActive ? 'bg-teal-100 text-teal-600' : 'bg-gray-200 text-gray-400 group-hover:bg-white group-hover:text-teal-500'}`}>
-                                                            <Award className="h-5 w-5" />
-                                                        </div>
-                                                        <div>
-                                                            <h4 className="text-sm font-black text-gray-900">{role.label}</h4>
-                                                            {isMultiUser && (
-                                                                <span className="text-[9px] font-bold text-teal-600 uppercase tracking-widest">Multi-user</span>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    {isActive && (
-                                                        <div className="px-2 py-1 bg-teal-100 text-teal-700 text-[10px] font-bold uppercase rounded-lg">
-                                                            {isMultiUser ? `${currentIds.length} Assigned` : 'Active'}
-                                                        </div>
-                                                    )}
-                                                </div>
-
-                                                <div className="space-y-3">
-                                                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest pl-1 block">Assigned To</label>
-
-                                                    {isMultiUser ? (
-                                                        // ---- Multi-checkbox list ----
-                                                        <div className="max-h-48 overflow-y-auto space-y-1 pr-1 rounded-xl border border-gray-200 bg-white p-2">
-                                                            {users.length === 0 ? (
-                                                                <p className="text-[10px] text-gray-400 text-center py-3">No users in this center</p>
-                                                            ) : (
-                                                                users.map(u => {
-                                                                    const checked = currentIds.includes(u.id);
-                                                                    return (
-                                                                        <label
-                                                                            key={u.id}
-                                                                            className={`flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors ${checked ? 'bg-teal-50 hover:bg-teal-100' : 'hover:bg-gray-50'} ${loadingStructure ? 'opacity-50 pointer-events-none' : ''}`}
-                                                                        >
-                                                                            <input
-                                                                                type="checkbox"
-                                                                                checked={checked}
-                                                                                disabled={loadingStructure}
-                                                                                onChange={() => {
-                                                                                    const newIds = checked
-                                                                                        ? currentIds.filter(id => id !== u.id)
-                                                                                        : [...currentIds, u.id];
-                                                                                    handleStructureUpdateMulti(role.value, newIds);
-                                                                                }}
-                                                                                className="w-4 h-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500"
-                                                                            />
-                                                                            <span className={`text-xs font-bold truncate ${checked ? 'text-teal-700' : 'text-gray-700'}`}>
-                                                                                {u.name}
-                                                                            </span>
-                                                                        </label>
-                                                                    );
-                                                                })
-                                                            )}
-                                                        </div>
-                                                    ) : (
-                                                        // ---- Single select dropdown ----
-                                                        <div className="relative">
-                                                            <select
-                                                                className="w-full appearance-none bg-white border border-gray-200 text-gray-700 text-xs font-bold py-3 pl-4 pr-8 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all cursor-pointer hover:border-teal-200"
-                                                                value={currentHolderId}
-                                                                onChange={(e) => handleStructureUpdate(role.value, e.target.value)}
-                                                                disabled={loadingStructure}
-                                                            >
-                                                                <option value="">-- No Assignment --</option>
-                                                                {users.map(u => (
-                                                                    <option key={u.id} value={u.id}>
-                                                                        {u.name} ({getRoleDisplayName(getHighestRole(u.role))})
-                                                                    </option>
-                                                                ))}
-                                                            </select>
-                                                            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-gray-400">
-                                                                <ChevronDown className="h-4 w-4" />
+                                            <div
+                                                key={role.value}
+                                                className={`rounded-2xl overflow-hidden transition-all duration-200 flex flex-col justify-between bg-white ${
+                                                    isActive
+                                                        ? 'border-2 border-teal-500 shadow-md shadow-teal-900/10 hover:shadow-lg'
+                                                        : 'border border-slate-300/90 shadow-sm hover:border-slate-400 hover:shadow-md'
+                                                }`}
+                                            >
+                                                <div>
+                                                    {/* Card Header Strip */}
+                                                    <div className={`px-5 py-4 flex items-start justify-between gap-2.5 border-b ${
+                                                        isActive
+                                                            ? 'bg-teal-50/70 border-teal-100'
+                                                            : 'bg-slate-50 border-slate-200/80'
+                                                    }`}>
+                                                        <div className="flex items-center gap-3 min-w-0">
+                                                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                                                                isActive
+                                                                    ? 'bg-teal-600 text-white shadow-sm shadow-teal-600/25'
+                                                                    : 'bg-white text-slate-500 border border-slate-300/80 shadow-xs'
+                                                            }`}>
+                                                                {isMultiUser ? <Users className="h-4 w-4" /> : <Award className="h-4 w-4" />}
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <h4 className="text-[13.5px] font-extrabold text-slate-900 leading-snug">{role.label}</h4>
+                                                                <span className={`inline-block text-[10px] font-bold uppercase tracking-wider mt-0.5 ${
+                                                                    isMultiUser ? 'text-teal-700' : 'text-slate-500'
+                                                                }`}>
+                                                                    {isMultiUser ? 'Multi-Member' : 'Single Lead'}
+                                                                </span>
                                                             </div>
                                                         </div>
-                                                    )}
 
-                                                    {/* Current holder display for single-user */}
-                                                    {!isMultiUser && currentHolderId && (
-                                                        <div className="flex items-center gap-2 px-3 py-2 bg-white rounded-lg border border-gray-100">
-                                                            <div className="w-2 h-2 rounded-full bg-teal-500 animate-pulse" />
-                                                            <span className="text-xs font-bold text-gray-600 truncate">{currentHolderName || 'Unknown User'}</span>
-                                                        </div>
-                                                    )}
+                                                        <span className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide rounded-lg shrink-0 ${
+                                                            isActive
+                                                                ? 'bg-teal-600 text-white shadow-xs'
+                                                                : 'bg-slate-200/80 text-slate-600'
+                                                        }`}>
+                                                            {isActive ? (isMultiUser ? `${currentIds.length} Assigned` : 'Active') : 'Open'}
+                                                        </span>
+                                                    </div>
 
-                                                    {/* Assigned pills for multi-user */}
-                                                    {isMultiUser && currentIds.length > 0 && (
-                                                        <div className="flex flex-wrap gap-1.5 pt-1">
-                                                            {currentIds.map(id => {
-                                                                const u = users.find(x => x.id === id);
-                                                                return (
-                                                                    <span key={id} className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-teal-100 text-teal-700 rounded-full text-[10px] font-bold">
-                                                                        <div className="w-1.5 h-1.5 bg-teal-500 rounded-full" />
-                                                                        {u?.name || 'Unknown'}
-                                                                    </span>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    )}
+                                                    {/* Card Body */}
+                                                    <div className="p-5">
+                                                        {isMultiUser ? (
+                                                            <div className="space-y-3">
+                                                                {/* Always-Visible Tick-Box List */}
+                                                                <div className="max-h-48 overflow-y-auto space-y-1 pr-1 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+                                                                    {users.length === 0 ? (
+                                                                        <p className="text-[11px] text-slate-400 text-center py-3">No users in this center</p>
+                                                                    ) : (
+                                                                        users.map(u => {
+                                                                            const checked = currentIds.includes(u.id);
+                                                                            return (
+                                                                                <label
+                                                                                    key={u.id}
+                                                                                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors ${
+                                                                                        checked
+                                                                                            ? 'bg-teal-100/80 text-teal-900 border border-teal-200/80'
+                                                                                            : 'bg-white hover:bg-slate-100 text-slate-700 border border-transparent'
+                                                                                    } ${loadingStructure ? 'opacity-50 pointer-events-none' : ''}`}
+                                                                                >
+                                                                                    <div className="flex items-center gap-2.5 min-w-0">
+                                                                                        <input
+                                                                                            type="checkbox"
+                                                                                            checked={checked}
+                                                                                            disabled={loadingStructure}
+                                                                                            onChange={() => {
+                                                                                                const newIds = checked
+                                                                                                    ? currentIds.filter(id => id !== u.id)
+                                                                                                    : [...currentIds, u.id];
+                                                                                                handleStructureUpdateMulti(role.value, newIds);
+                                                                                            }}
+                                                                                            className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500 shrink-0"
+                                                                                        />
+                                                                                        <span className="text-xs font-bold truncate">
+                                                                                            {u.name}
+                                                                                        </span>
+                                                                                    </div>
+                                                                                    {checked && <Check className="w-3.5 h-3.5 text-teal-700 shrink-0" />}
+                                                                                </label>
+                                                                            );
+                                                                        })
+                                                                    )}
+                                                                </div>
+
+                                                                {/* Assigned Member Chips with Quick Remove */}
+                                                                {currentIds.length > 0 && (
+                                                                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                                                        {currentIds.map(id => {
+                                                                            const u = users.find(x => x.id === id);
+                                                                            const name = u?.name || 'Devotee';
+                                                                            return (
+                                                                                <span
+                                                                                    key={id}
+                                                                                    className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 bg-teal-50 border border-teal-200 text-teal-900 rounded-lg text-[11px] font-bold"
+                                                                                >
+                                                                                    <span className="w-4 h-4 rounded bg-teal-600 text-white text-[9px] font-black flex items-center justify-center shrink-0">
+                                                                                        {getInitials(name)}
+                                                                                    </span>
+                                                                                    <span className="truncate max-w-[120px]">{name}</span>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        disabled={loadingStructure}
+                                                                                        onClick={() => handleStructureUpdateMulti(role.value, currentIds.filter(x => x !== id))}
+                                                                                        className="text-teal-500 hover:text-rose-600 transition-colors p-0.5 rounded"
+                                                                                        title={`Remove ${name}`}
+                                                                                    >
+                                                                                        <X className="w-3 h-3" />
+                                                                                    </button>
+                                                                                </span>
+                                                                            );
+                                                                        })}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <div className="space-y-2.5">
+                                                                <div className="relative">
+                                                                    <select
+                                                                        className="w-full appearance-none bg-slate-50/70 border border-slate-300 text-slate-800 text-xs font-bold py-2.5 pl-3.5 pr-8 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:bg-white transition-all cursor-pointer hover:border-teal-400"
+                                                                        value={currentHolderId}
+                                                                        onChange={(e) => handleStructureUpdate(role.value, e.target.value)}
+                                                                        disabled={loadingStructure}
+                                                                    >
+                                                                        <option value="">-- Unassigned --</option>
+                                                                        {users.map(u => (
+                                                                            <option key={u.id} value={u.id}>
+                                                                                {u.name} ({getRoleDisplayName(getHighestRole(u.role))})
+                                                                            </option>
+                                                                        ))}
+                                                                    </select>
+                                                                    <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500">
+                                                                        <ChevronDown className="h-4 w-4" />
+                                                                    </div>
+                                                                </div>
+
+                                                                {currentHolderId && (
+                                                                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-teal-50 rounded-xl border border-teal-200">
+                                                                        <div className="flex items-center gap-2 min-w-0">
+                                                                            <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                                                                                {getInitials(currentHolderName)}
+                                                                            </span>
+                                                                            <span className="text-xs font-bold text-teal-950 truncate">
+                                                                                {currentHolderName || 'Assigned Devotee'}
+                                                                            </span>
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={loadingStructure}
+                                                                            onClick={() => handleStructureUpdate(role.value, '')}
+                                                                            className="text-teal-600 hover:text-rose-600 transition-colors p-1 rounded-md"
+                                                                            title="Unassign"
+                                                                        >
+                                                                            <X className="w-3.5 h-3.5" />
+                                                                        </button>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </div>
-                                        )
+                                        );
                                     })}
                                 </div>
                             </div>
                         </div>
-                    </div>
-                )}
+                    );
+                })()}
                 {activeTab === 'camp-registrations' && (
                     <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
                         <CenterCampRegistrationsView
