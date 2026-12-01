@@ -2777,21 +2777,31 @@ export async function reconcileAndCreateCampBookingAction(params: {
             const salt = await bcrypt.genSalt(10);
             const passwordHash = await bcrypt.hash(plainPassword, salt);
 
+            const hierarchyObj = {
+              center: pCenter,
+              currentCenter: pCenter,
+              parentCenter: pCenter,
+              currentTemple: pTemple,
+              parentTemple: pTemple,
+              ashram: 'Student and Not decided',
+              ...(pCounselor ? { counselor: pCounselor } : {}),
+            };
+
             await query(
               `INSERT INTO users (
                 id, email, name, phone,
                 role, verification_status, ashram,
                 current_temple, parent_temple, current_center, parent_center, center,
-                password_hash,
+                hierarchy, password_hash,
                 created_at, updated_at
               ) VALUES (
                 $1, $2, $3, $4,
-                2, 'approved', 'Student and Not decided',
+                ARRAY[1], 'approved', 'Student and Not decided',
                 $5, $5, $6, $6, $6,
-                $7,
+                $7, $8,
                 NOW(), NOW()
               )`,
-              [newUserId, pEmail, pName, pPhone, pTemple, pCenter, passwordHash]
+              [newUserId, pEmail, pName, pPhone, pTemple, pCenter, JSON.stringify(hierarchyObj), passwordHash]
             );
 
             sendCampDevoteeWelcomeAccountEmail({
