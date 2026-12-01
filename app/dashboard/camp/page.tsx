@@ -822,12 +822,14 @@ function CampDashboardContent() {
       ? String((userData as any).rounds)
       : (userData?.hierarchy?.rounds !== undefined && userData?.hierarchy?.rounds !== null ? String(userData.hierarchy.rounds) : '');
 
-    // Auto-populate Attendee #1 with devotee profile from DB!
+    const isCampMgr = isCampManagerialUser(userData?.role, camp.payment_config?.allowed_managerial_roles);
+
+    // Auto-populate Attendee #1 with devotee profile from DB (for students only; managers select from center or enter manually)
     const initialFormData = {
-      participantName: userData?.name || '',
-      whatsapp: userData?.phone ? userData.phone.replace(/[^0-9]/g, '').slice(-10) : '',
-      rounds: userRounds || '',
-      email: userData?.email || user?.email || '',
+      participantName: isCampMgr ? '' : (userData?.name || ''),
+      whatsapp: isCampMgr ? '' : (userData?.phone ? userData.phone.replace(/[^0-9]/g, '').slice(-10) : ''),
+      rounds: isCampMgr ? '' : (userRounds || ''),
+      email: isCampMgr ? '' : (userData?.email || user?.email || ''),
       dob: userDob ? String(userDob).split('T')[0] : '',
       introducedToKcSince: (userData?.hierarchy?.introducedToKcIn || (userData as any)?.introduced_to_kc_in || ''),
       ashram: ((userData as any)?.ashram || userData?.hierarchy?.ashram || 'Student and Not decided'),
@@ -1768,7 +1770,7 @@ function CampDashboardContent() {
         participantName: found.name,
         whatsapp: found.phone ? found.phone.replace(/[^0-9]/g, '').slice(-10) : prev.whatsapp,
         rounds: found.rounds !== undefined && found.rounds !== null ? String(found.rounds) : '',
-        email: found.email || prev.email,
+        email: found.email || '',
         age: found.age || prev.age,
         gender: (found.gender as any) || prev.gender,
         counselorName: found.counselor || prev.counselorName,
@@ -1858,6 +1860,11 @@ function CampDashboardContent() {
     // Strict rule: Student accounts are restricted to single attendee self-registration
     if (!isManager && entries.length >= 1 && editIndex === null) {
       alert('Student accounts can register for themselves only (1 attendee maximum). Multi-attendee booking is restricted to center managers.');
+      return;
+    }
+
+    if (isManager && entryMode === 'select' && !selectedDevoteeId) {
+      alert('Please choose a devotee from the center list, or switch to Manual Entry.');
       return;
     }
 
@@ -4575,7 +4582,17 @@ function CampDashboardContent() {
                               <div className="flex items-center bg-white rounded-xl p-1 border-2 border-teal-200 text-xs font-bold shadow-2xs">
                                 <button
                                   type="button"
-                                  onClick={() => setEntryMode('select')}
+                                  onClick={() => {
+                                    setEntryMode('select');
+                                    if (!selectedDevoteeId) {
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        participantName: '',
+                                        whatsapp: '',
+                                        email: '',
+                                      }));
+                                    }
+                                  }}
                                   className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${entryMode === 'select'
                                     ? 'bg-teal-600 text-white shadow-xs'
                                     : 'text-slate-600 hover:text-slate-900'
@@ -4943,8 +4960,10 @@ function CampDashboardContent() {
                                   <label className="block text-slate-700 font-bold text-xs mb-1 flex items-center gap-1.5 whitespace-nowrap">
                                     <User className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                     <span>Participant Full Name <span className="text-amber-600">*</span></span>
-                                    {!isManager && (
-                                      <span className="text-[10px] text-slate-400 font-normal ml-1">(Your Profile)</span>
+                                    {(!isManager || entryMode === 'select') && (
+                                      <span className="text-[10px] text-slate-400 font-normal ml-1">
+                                        {!isManager ? '(Your Profile)' : '(From User Account)'}
+                                      </span>
                                     )}
                                   </label>
                                   <input
@@ -4953,12 +4972,12 @@ function CampDashboardContent() {
                                     value={formData.participantName}
                                     onChange={handleFormChange}
                                     required
-                                    readOnly={!isManager}
-                                    className={`w-full px-3.5 py-2.5 rounded-xl border-2 text-xs font-semibold shadow-2xs outline-none transition-all ${!isManager
+                                    readOnly={!isManager || entryMode === 'select'}
+                                    className={`w-full px-3.5 py-2.5 rounded-xl border-2 text-xs font-semibold shadow-2xs outline-none transition-all ${(!isManager || entryMode === 'select')
                                       ? 'bg-slate-100 text-slate-700 border-slate-200 cursor-not-allowed'
                                       : 'border-slate-300 bg-white hover:border-amber-400 focus:border-amber-500 focus:ring-4 focus:ring-amber-500/15'
                                       }`}
-                                    placeholder="Full Name"
+                                    placeholder={isManager && entryMode === 'select' ? 'Select a devotee above' : 'Full Name'}
                                   />
                                 </div>
 
@@ -4968,7 +4987,7 @@ function CampDashboardContent() {
                                     required
                                     value={formData.whatsapp}
                                     onChange={(fullPhone) => setFormData((p) => ({ ...p, whatsapp: fullPhone }))}
-                                    disabled={!isManager}
+                                    disabled={!isManager || entryMode === 'select'}
                                     placeholder="e.g. 9876543210"
                                   />
                                 </div>
