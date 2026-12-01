@@ -5,7 +5,7 @@ import {
   DollarSign, Search, Filter, RefreshCw, AlertTriangle,
   CheckCircle, ShieldCheck, Clock, CreditCard, Landmark,
   ExternalLink, Eye, ArrowRight, Banknote, Tag, Undo2,
-  X, Check, Copy, Utensils, Home, UserCheck, ShieldAlert
+  X, Check, Copy, Utensils, Home, UserCheck, ShieldAlert, Users
 } from 'lucide-react';
 import { Camp, CampAuditTransaction } from '@/types';
 import {
@@ -332,6 +332,35 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
     setReconcileSuccess(null);
 
     try {
+      const rawEntries = (selectedTxn as any)?.entries_payload || (selectedTxn as any)?.participants;
+      const originalEntries = Array.isArray(rawEntries) ? rawEntries : [];
+
+      const updatedFirstEntry = {
+        ...(originalEntries[0] || {}),
+        participant_name: reconcileForm.participantName,
+        whatsapp: reconcileForm.whatsapp,
+        email: reconcileForm.email,
+        camp_track: reconcileForm.campTrack,
+        gender: reconcileForm.gender,
+        participant_type: reconcileForm.participantType,
+        first_meal_date: reconcileForm.firstMealDate,
+        first_meal_type: reconcileForm.firstMealType,
+        last_meal_date: reconcileForm.lastMealDate,
+        last_meal_type: reconcileForm.lastMealType,
+        accommodation: reconcileForm.accommodation,
+        current_center: reconcileForm.currentCenter,
+        current_temple: reconcileForm.currentTemple,
+        total_cost: calculatedReconcileCost?.totalCost || originalEntries[0]?.totalCost || originalEntries[0]?.total_cost || Number(selectedTxn.total_amount),
+        meal_cost: calculatedReconcileCost?.mealCost || originalEntries[0]?.mealCost || originalEntries[0]?.meal_cost || 0,
+        acc_cost: calculatedReconcileCost?.accCost || originalEntries[0]?.accCost || originalEntries[0]?.acc_cost || 0,
+        ac_cost: calculatedReconcileCost?.acCost || originalEntries[0]?.acCost || originalEntries[0]?.ac_cost || 0,
+        entry_cost: calculatedReconcileCost?.baseCost || calculatedReconcileCost?.entryCost || originalEntries[0]?.entryCost || originalEntries[0]?.entry_cost || 0,
+      };
+
+      const entriesToSubmit = originalEntries.length > 1
+        ? [updatedFirstEntry, ...originalEntries.slice(1)]
+        : [updatedFirstEntry];
+
       const res = await reconcileAndCreateCampBookingAction({
         campId: camp.id,
         paymentId: selectedTxn.payment_id || selectedTxn.txn_id,
@@ -340,26 +369,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
         payerContact: reconcileForm.whatsapp,
         email: reconcileForm.email,
         amount: Number(selectedTxn.total_amount),
-        entries: [{
-          participant_name: reconcileForm.participantName,
-          whatsapp: reconcileForm.whatsapp,
-          email: reconcileForm.email,
-          camp_track: reconcileForm.campTrack,
-          gender: reconcileForm.gender,
-          participant_type: reconcileForm.participantType,
-          first_meal_date: reconcileForm.firstMealDate,
-          first_meal_type: reconcileForm.firstMealType,
-          last_meal_date: reconcileForm.lastMealDate,
-          last_meal_type: reconcileForm.lastMealType,
-          accommodation: reconcileForm.accommodation,
-          current_center: reconcileForm.currentCenter,
-          current_temple: reconcileForm.currentTemple,
-          total_cost: calculatedReconcileCost?.totalCost || Number(selectedTxn.total_amount),
-          meal_cost: calculatedReconcileCost?.mealCost || 0,
-          acc_cost: calculatedReconcileCost?.accCost || 0,
-          ac_cost: calculatedReconcileCost?.acCost || 0,
-          entry_cost: calculatedReconcileCost?.baseCost || calculatedReconcileCost?.entryCost || 0,
-        }],
+        entries: entriesToSubmit,
         notes: reconcileForm.notes,
       });
 
@@ -1040,6 +1050,51 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                 </div>
               </div>
 
+              {/* Multi-Devotee Batch Preview (when payment covers multiple devotees) */}
+              {(() => {
+                const rawEntries = (selectedTxn as any)?.entries_payload || (selectedTxn as any)?.participants;
+                const batchEntries = Array.isArray(rawEntries) ? rawEntries : [];
+                if (batchEntries.length <= 1) return null;
+
+                return (
+                  <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>All {batchEntries.length} Devotees in This Payment</span>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                        {batchEntries.length} Passes Will Be Created
+                      </span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {batchEntries.map((entry: any, idx: number) => {
+                        const name = idx === 0 ? reconcileForm.participantName : (entry.participant_name || entry.participantName || `Devotee #${idx + 1}`);
+                        const phone = idx === 0 ? reconcileForm.whatsapp : (entry.whatsapp || entry.phone || '—');
+                        const track = idx === 0 ? reconcileForm.campTrack : (entry.camp_track || entry.campTrack || '—');
+                        const cost = idx === 0
+                          ? (calculatedReconcileCost?.totalCost ?? Number(entry.total_cost || entry.totalCost || 0))
+                          : Number(entry.total_cost || entry.totalCost || 0);
+                        return (
+                          <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2 bg-white rounded-xl border border-indigo-100 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">
+                                {idx + 1}. {name}
+                                {idx === 0 && <span className="ml-1.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Primary / Editable Below</span>}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 truncate">
+                                {phone} &bull; {track} &bull; Stay: {idx === 0 ? reconcileForm.accommodation : (entry.accommodation || 'No')}
+                              </div>
+                            </div>
+                            <span className="font-black text-indigo-700 shrink-0">₹{cost.toLocaleString('en-IN')}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Dynamic Live Cost Calculation vs Payment Received */}
               {(() => {
                 const surchargePercent = Number(
@@ -1047,7 +1102,13 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                   (camp as any)?.online_payment_surcharge_percent ??
                   0
                 );
-                const campFee = calculatedReconcileCost?.totalCost || 0;
+                const rawEntries = (selectedTxn as any)?.entries_payload || (selectedTxn as any)?.participants;
+                const batchEntries = Array.isArray(rawEntries) ? rawEntries : [];
+                const firstEntryCost = calculatedReconcileCost?.totalCost || 0;
+                const remainingEntriesCost = batchEntries.slice(1).reduce((sum: number, e: any) => {
+                  return sum + Number(e.total_cost || e.totalCost || 0);
+                }, 0);
+                const campFee = firstEntryCost + remainingEntriesCost;
                 const gatewayFee = surchargePercent > 0 && campFee > 0
                   ? Math.round((campFee * surchargePercent) / 100)
                   : 0;

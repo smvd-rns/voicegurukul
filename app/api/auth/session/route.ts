@@ -13,8 +13,15 @@ export async function GET(req: NextRequest) {
     }
 
     const decoded = verifyToken(token);
-    if (!decoded) {
+    if (!decoded || !decoded.userId) {
       return NextResponse.json({ session: null });
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(decoded.userId));
+    if (!isUuid) {
+      const resp = NextResponse.json({ session: null });
+      resp.cookies.delete('session_token');
+      return resp;
     }
 
     // Verify user still exists in database

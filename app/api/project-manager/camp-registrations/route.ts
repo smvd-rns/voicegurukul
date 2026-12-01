@@ -121,12 +121,13 @@ export async function GET(req: NextRequest) {
     const lowerAliases = Array.from(new Set(targetAliases.map(a => a.trim().toLowerCase()).filter(Boolean)));
 
     // 6. Query verified/approved devotees belonging to this center from users table FIRST
-    const usersRes = await query(`
+    const rawUsersRes = await query(`
       SELECT 
         u.id,
         u.name,
         u.email,
         u.phone,
+        u.role,
         u.birth_date,
         u.ashram,
         u.counselor,
@@ -143,6 +144,14 @@ export async function GET(req: NextRequest) {
         )
       ORDER BY u.name ASC
     `, [lowerAliases]);
+
+    // Exclude Super Admin accounts (role 8 / 'super_admin') from center devotee rosters
+    const usersRes = {
+      rows: rawUsersRes.rows.filter((u: any) => {
+        const rArr = Array.isArray(u.role) ? u.role : [u.role];
+        return !rArr.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin');
+      }),
+    };
 
     const centerUserEmails = Array.from(new Set(usersRes.rows.map((u: any) => cleanEmail(u.email)).filter(Boolean)));
     const centerUserPhones = Array.from(new Set(usersRes.rows.map((u: any) => cleanPhone10(u.phone)).filter(p => p.length >= 10)));

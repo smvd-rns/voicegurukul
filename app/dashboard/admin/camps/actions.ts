@@ -5617,7 +5617,12 @@ export async function getCenterDevoteesForCampRegistrationAction(campId?: string
       }
     }
 
-    const devotees = res.rows.map((row) => {
+    const devotees = res.rows
+      .filter((row) => {
+        const rArr = Array.isArray(row.role) ? row.role : [row.role];
+        return !rArr.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin');
+      })
+      .map((row) => {
       let calculatedAge = '';
       if (row.birth_date) {
         const bDate = new Date(row.birth_date);
