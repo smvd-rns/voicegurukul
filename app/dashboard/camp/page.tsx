@@ -517,6 +517,8 @@ function CampDashboardContent() {
     camp_payment_config?: any;
   })[]>([]);
   const [userRefunds, setUserRefunds] = useState<CampRefundRequest[]>([]);
+  const [pendingGatewayPayments, setPendingGatewayPayments] = useState<any[]>([]);
+  const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
   const [regsLoading, setRegsLoading] = useState(false);
 
   // Pre-IDT Direct Cancellation State
@@ -710,6 +712,7 @@ function CampDashboardContent() {
         });
         setUserRegistrations(unique);
         setUserRefunds(res.refundRequests || []);
+        setPendingGatewayPayments((res as any).pendingGatewayPayments || []);
       }
     } catch (err: any) {
       console.error('Error fetching registrations:', err);
@@ -729,6 +732,30 @@ function CampDashboardContent() {
       console.error('Error fetching allocated staff camps:', err);
     } finally {
       setAllocationsLoading(false);
+    }
+  };
+
+  const handleVerifyPendingGatewayPayment = async (p: any) => {
+    setVerifyingOrderId(p.order_id || p.id);
+    try {
+      const res = await checkDevoteePendingPaymentAction({
+        campId: p.camp_id,
+        orderId: p.order_id || p.payment_id,
+        phone: p.payer_contact || undefined,
+        email: p.payer_email || undefined,
+      });
+      if (res.isAlreadyConfirmed) {
+        toast.success('Payment verified & camp pass generated!');
+        await fetchUserRegistrations();
+      } else if (res.underpaidBlocked) {
+        toast.error(res.error || 'Payment amount is less than the required camp fee. Please contact camp finance.');
+      } else {
+        toast('Payment is recorded and awaiting admin verification/reconciliation.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to verify payment right now.');
+    } finally {
+      setVerifyingOrderId(null);
     }
   };
 
@@ -3543,6 +3570,47 @@ function CampDashboardContent() {
                     )}
                   </div>
                 </div>
+
+                {pendingGatewayPayments.length > 0 && (
+                  <div className="space-y-2.5 pt-2">
+                    {pendingGatewayPayments.map((p: any) => (
+                      <div
+                        key={p.id}
+                        className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-amber-950">
+                              Payment Captured — Pass Pending Confirmation ({p.camp_title})
+                            </div>
+                            <div className="text-[11px] text-amber-800 mt-0.5">
+                              Amount: <strong>₹{Number(p.amount || 0).toLocaleString('en-IN')}</strong> &bull; Payment ID: <code className="font-mono font-bold">{p.payment_id}</code>
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={verifyingOrderId === (p.order_id || p.id)}
+                          onClick={() => handleVerifyPendingGatewayPayment(p)}
+                          className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs shrink-0 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {verifyingOrderId === (p.order_id || p.id) ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Verifying...</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Verify &amp; Get Pass</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Cascading Dropdowns: 1. Main Camp -> 2. Sub-Camp -> 3. Status */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">

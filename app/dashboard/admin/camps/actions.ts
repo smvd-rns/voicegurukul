@@ -3479,10 +3479,42 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
       refundRequests = refundRes.rows;
     }
 
+    // Also fetch any captured/unconfirmed Razorpay payments for this user that don't have a registration pass yet
+    let pendingGatewayPayments: any[] = [];
+    if (cleanEmail || (cleanPhone && cleanPhone.length === 10)) {
+      try {
+        const pendingOrdersRes = await query(
+          `SELECT
+             o.id, o.camp_id, o.order_id, o.payment_id, o.payer_name, o.payer_email, o.payer_contact,
+             o.amount, o.status, o.booking_status, o.error_message, o.created_at,
+             c.title AS camp_title, c.slug AS camp_slug
+           FROM camp_payment_orders o
+           JOIN camps c ON c.id = o.camp_id
+           WHERE o.payment_id IS NOT NULL
+             AND COALESCE(o.status, '') NOT IN ('registration_completed', 'failed')
+             AND COALESCE(o.booking_status, '') <> 'confirmed'
+             AND (
+               ($1 <> '' AND LOWER(o.payer_email) = $1) OR
+               ($2 <> '' AND RIGHT(REGEXP_REPLACE(COALESCE(o.payer_contact, ''), '[^0-9]', '', 'g'), 10) = $2)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM camp_registrations r WHERE r.payment_id = o.payment_id
+             )
+           ORDER BY o.created_at DESC
+           LIMIT 10`,
+          [cleanEmail, cleanPhone]
+        );
+        pendingGatewayPayments = pendingOrdersRes.rows;
+      } catch (pErr) {
+        console.warn('Could not query pending gateway payments:', pErr);
+      }
+    }
+
     return {
       success: true,
       registrations,
       refundRequests,
+      pendingGatewayPayments,
       isManager: managerLoc.isManager,
       assignedTemples: managerLoc.assignedTempleNames,
       assignedCenters: managerLoc.assignedCenterNames,
