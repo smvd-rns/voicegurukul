@@ -37,6 +37,9 @@ export async function POST(request: Request) {
             project_manager_id, project_manager_name,
             project_advisor_id, project_advisor_name,
             acting_manager_id, acting_manager_name,
+            oc_id, oc_name,
+            care_giver_id, care_giver_name,
+            youth_preacher_id, youth_preacher_name,
             internal_manager_id, internal_manager_name,
             preaching_coordinator_id, preaching_coordinator_name,
             morning_program_in_charge_id, morning_program_in_charge_name,
@@ -47,6 +50,7 @@ export async function POST(request: Request) {
             accountant_id, accountant_name,
             kitchen_head_id, kitchen_head_name,
             study_in_charge_id, study_in_charge_name,
+            event_admin_id, event_admin_name,
             preaching_coordinator_ids, preaching_coordinator_names,
             grihstha_counselor_ids, grihstha_counselor_names,
             easy_incharge_ids, easy_incharge_names,
@@ -72,6 +76,9 @@ export async function POST(request: Request) {
         if (!project_manager_id) { project_manager_id = null; project_manager_name = null; }
         if (!project_advisor_id) { project_advisor_id = null; project_advisor_name = null; }
         if (!acting_manager_id) { acting_manager_id = null; acting_manager_name = null; }
+        if (!oc_id) { oc_id = null; oc_name = null; }
+        if (!care_giver_id) { care_giver_id = null; care_giver_name = null; }
+        if (!youth_preacher_id) { youth_preacher_id = null; youth_preacher_name = null; }
         if (!internal_manager_id) { internal_manager_id = null; internal_manager_name = null; }
         if (!preaching_coordinator_id) { preaching_coordinator_id = null; preaching_coordinator_name = null; }
         if (!morning_program_in_charge_id) { morning_program_in_charge_id = null; morning_program_in_charge_name = null; }
@@ -80,11 +87,12 @@ export async function POST(request: Request) {
         if (!accountant_id) { accountant_id = null; accountant_name = null; }
         if (!kitchen_head_id) { kitchen_head_id = null; kitchen_head_name = null; }
         if (!study_in_charge_id) { study_in_charge_id = null; study_in_charge_name = null; }
+        if (!event_admin_id) { event_admin_id = null; event_admin_name = null; }
 
         // 1. Fetch existing center details to check for role changes
         const { data: existingCenter, error: fetchCenterError } = await supabase
             .from('centers')
-            .select('name, project_manager_id, project_advisor_id, acting_manager_id, internal_manager_id, preaching_coordinator_id, morning_program_in_charge_id, mentor_id, frontliner_id, mentor_ids, frontliner_ids, preaching_coordinator_ids, preaching_coordinator_names, grihstha_counselor_ids, grihstha_counselor_names, easy_incharge_ids, easy_incharge_names, prerna_incharge_ids, prerna_incharge_names, accountant_id, kitchen_head_id, study_in_charge_id')
+            .select('name, project_manager_id, project_advisor_id, acting_manager_id, oc_id, care_giver_id, youth_preacher_id, internal_manager_id, preaching_coordinator_id, morning_program_in_charge_id, mentor_id, frontliner_id, mentor_ids, frontliner_ids, preaching_coordinator_ids, preaching_coordinator_names, grihstha_counselor_ids, grihstha_counselor_names, easy_incharge_ids, easy_incharge_names, prerna_incharge_ids, prerna_incharge_names, accountant_id, kitchen_head_id, study_in_charge_id, event_admin_id')
             .eq('id', id)
             .single();
 
@@ -111,6 +119,12 @@ export async function POST(request: Request) {
                 project_advisor_name,
                 acting_manager_id,
                 acting_manager_name,
+                oc_id,
+                oc_name,
+                care_giver_id,
+                care_giver_name,
+                youth_preacher_id,
+                youth_preacher_name,
                 internal_manager_id,
                 internal_manager_name,
                 preaching_coordinator_id,
@@ -131,6 +145,8 @@ export async function POST(request: Request) {
                 kitchen_head_name,
                 study_in_charge_id,
                 study_in_charge_name,
+                event_admin_id,
+                event_admin_name,
                 preaching_coordinator_ids: JSON.stringify(Array.isArray(preaching_coordinator_ids) ? preaching_coordinator_ids : (preaching_coordinator_id ? [preaching_coordinator_id] : [])),
                 preaching_coordinator_names: JSON.stringify(Array.isArray(preaching_coordinator_names) ? preaching_coordinator_names : (preaching_coordinator_name ? [preaching_coordinator_name] : [])),
                 grihstha_counselor_ids: JSON.stringify(Array.isArray(grihstha_counselor_ids) ? grihstha_counselor_ids : (body.grihstha_counselor_id ? [body.grihstha_counselor_id] : [])),
@@ -328,6 +344,24 @@ export async function POST(request: Request) {
             tasks.push(revokeUserRole(existingCenter.acting_manager_id, 16));
         }
 
+        // OC (17)
+        if (oc_id) tasks.push(ensureUserHasRole(oc_id, 'oc', 17));
+        if (existingCenter?.oc_id && existingCenter.oc_id !== oc_id) {
+            tasks.push(revokeUserRole(existingCenter.oc_id, 17));
+        }
+
+        // Care Giver (20)
+        if (care_giver_id) tasks.push(ensureUserHasRole(care_giver_id, 'care_giver', 20));
+        if (existingCenter?.care_giver_id && existingCenter.care_giver_id !== care_giver_id) {
+            tasks.push(revokeUserRole(existingCenter.care_giver_id, 20));
+        }
+
+        // Youth Preacher (21)
+        if (youth_preacher_id) tasks.push(ensureUserHasRole(youth_preacher_id, 'youth_preacher', 21));
+        if (existingCenter?.youth_preacher_id && existingCenter.youth_preacher_id !== youth_preacher_id) {
+            tasks.push(revokeUserRole(existingCenter.youth_preacher_id, 21));
+        }
+
         // Internal Manager (22)
         if (internal_manager_id) tasks.push(ensureUserHasRole(internal_manager_id, 'internal_manager', 22));
         if (existingCenter?.internal_manager_id && existingCenter.internal_manager_id !== internal_manager_id) {
@@ -395,6 +429,12 @@ export async function POST(request: Request) {
         if (study_in_charge_id) tasks.push(ensureUserHasRole(study_in_charge_id, 'study_in_charge', 29));
         if (existingCenter?.study_in_charge_id && existingCenter.study_in_charge_id !== study_in_charge_id) {
             tasks.push(revokeUserRole(existingCenter.study_in_charge_id, 29));
+        }
+
+        // Event Admin (30)
+        if (event_admin_id) tasks.push(ensureUserHasRole(event_admin_id, 'event_admin', 30));
+        if (existingCenter?.event_admin_id && existingCenter.event_admin_id !== event_admin_id) {
+            tasks.push(revokeUserRole(existingCenter.event_admin_id, 30));
         }
 
         // Multi-user role sync for new roles

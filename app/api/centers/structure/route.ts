@@ -28,8 +28,8 @@ export async function POST(request: Request) {
         }
 
         const requesterRoles = Array.isArray(requesterProfile.role) ? requesterProfile.role : [requesterProfile.role];
-        // Allow Roles: 14 (PA), 15 (PM), 16 (AM) or Super Admin (8)
-        const isAuthorized = requesterRoles.some((r: any) => [8, 14, 15, 16].includes(Number(r)));
+        // Allow Roles: 8 (Super Admin), 11 (MD), 12 (Director), 13 (Central VOICE Manager), 14 (PA), 15 (PM), 16 (AM), 21 (Youth Preacher)
+        const isAuthorized = requesterRoles.some((r: any) => [8, 11, 12, 13, 14, 15, 16, 21].includes(Number(r)));
 
         if (!isAuthorized) {
             return NextResponse.json({ error: 'Forbidden: Insufficient permissions' }, { status: 403 });
@@ -43,19 +43,39 @@ export async function POST(request: Request) {
 
         // 4. Verify Scope
         const isSuperAdmin = requesterRoles.some((r: any) => Number(r) === 8);
+        const isTempleLeadership = requesterRoles.some((r: any) => [11, 12, 13, 21].includes(Number(r)));
         if (!isSuperAdmin) {
             const { data: centerData } = await supabase
                 .from('centers')
-                .select('project_manager_id, project_advisor_id, acting_manager_id')
+                .select('temple_name, project_manager_id, project_advisor_id, acting_manager_id')
                 .eq('id', centerId)
                 .single();
 
             if (!centerData) return NextResponse.json({ error: 'Center not found' }, { status: 404 });
 
-            const managesCenter =
+            let managesCenter =
                 centerData.project_manager_id === requesterUser.id ||
                 centerData.project_advisor_id === requesterUser.id ||
                 centerData.acting_manager_id === requesterUser.id;
+
+            if (!managesCenter && isTempleLeadership) {
+                const { data: assignedTemples } = await supabase
+                    .from('temples')
+                    .select('name')
+                    .or(`managing_director_id.eq.${requesterUser.id},director_id.eq.${requesterUser.id},central_voice_manager_id.eq.${requesterUser.id},yp_id.eq.${requesterUser.id}`);
+
+                const allowedTempleSet = new Set(
+                    ((assignedTemples || []) as any[]).map(t => (t.name || '').trim().toLowerCase()).filter(Boolean)
+                );
+                const profileTemple = (requesterProfile as any)?.hierarchy?.currentTemple?.name || (requesterProfile as any)?.hierarchy?.currentTemple || '';
+                if (typeof profileTemple === 'string' && profileTemple.trim()) {
+                    allowedTempleSet.add(profileTemple.trim().toLowerCase());
+                }
+                const centerTemple = (centerData.temple_name || '').trim().toLowerCase();
+                if (centerTemple && allowedTempleSet.has(centerTemple)) {
+                    managesCenter = true;
+                }
+            }
 
             if (!managesCenter) {
                 return NextResponse.json({ error: 'You do not manage this center.' }, { status: 403 });

@@ -16,7 +16,7 @@ export async function POST(request: Request) {
         // Check admin permissions and hierarchy for scoping in ONE call
         const { data: adminProfile, error: profileError } = await supabase
             .from('users')
-            .select('role, hierarchy')
+            .select('role, hierarchy, current_temple')
             .eq('id', adminUser.id)
             .single();
 
@@ -41,11 +41,11 @@ export async function POST(request: Request) {
         const body = await request.json();
         const { userId, roleId } = body;
 
-        // MD Scoping Check: If not Super Admin, verify target user is in the same temple
+        // MD / Central VOICE Manager Scoping Check: If not Super Admin, verify target user is in the same temple
         if (!isSuperAdmin && isManagingDirector) {
             const { data: targetUserCheck, error: targetError } = await supabase
                 .from('users')
-                .select('hierarchy')
+                .select('hierarchy, current_temple, parent_temple')
                 .eq('id', userId)
                 .single();
 
@@ -53,18 +53,34 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: 'Target user not found' }, { status: 404 });
             }
 
-            const adminTemple = adminProfile.hierarchy?.currentTemple?.name || adminProfile.hierarchy?.currentTemple;
-            const targetTemple = targetUserCheck.hierarchy?.currentTemple?.name || targetUserCheck.hierarchy?.currentTemple;
+            const { data: assignedTemples } = await supabase
+                .from('temples')
+                .select('name')
+                .or(`managing_director_id.eq.${adminUser.id},director_id.eq.${adminUser.id},central_voice_manager_id.eq.${adminUser.id},yp_id.eq.${adminUser.id}`);
 
-            const adminT = (typeof adminTemple === 'string' ? adminTemple : adminTemple?.name || '').trim().toLowerCase();
-            const targetT = (typeof targetTemple === 'string' ? targetTemple : targetTemple?.name || '').trim().toLowerCase();
+            const allowedTemples = new Set<string>(
+                ((assignedTemples || []) as any[]).map(t => (t.name || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const rawAdminTemple = (adminProfile as any).current_temple || adminProfile.hierarchy?.currentTemple?.name || adminProfile.hierarchy?.currentTemple || '';
+            const adminT = (typeof rawAdminTemple === 'string' ? rawAdminTemple : rawAdminTemple?.name || '').trim().toLowerCase();
+            if (adminT) allowedTemples.add(adminT);
 
-            if (!adminT || adminT !== targetT) {
+            const targetCandidates = [
+                (targetUserCheck as any).current_temple,
+                (targetUserCheck as any).parent_temple,
+                targetUserCheck.hierarchy?.currentTemple?.name || targetUserCheck.hierarchy?.currentTemple,
+                targetUserCheck.hierarchy?.parentTemple?.name || targetUserCheck.hierarchy?.parentTemple,
+            ]
+                .map(v => (typeof v === 'string' ? v : '').trim().toLowerCase())
+                .filter(Boolean);
+
+            const hasTempleMatch = allowedTemples.size > 0 && targetCandidates.some(t => allowedTemples.has(t));
+            if (!hasTempleMatch) {
                 return NextResponse.json({ error: 'You can only manage users within your own temple.' }, { status: 403 });
             }
         }
 
-        const allowedRoles = [1, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33];
+        const allowedRoles = [1, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33];
 
         const { canAdminManageTarget, getRolePowerLevel } = await import('@/lib/utils/roles');
 
@@ -161,32 +177,28 @@ export async function POST(request: Request) {
             throw new Error('Failed to update user role');
         }
 
-        // --- Role Handover: Remove this role from ALL other users who currently hold it ---
-        // .contains() is not supported in the custom query builder — use raw SQL instead
-        const { query: rawQuery } = await import('@/lib/db');
-        const holdersRes = await rawQuery(
-            `SELECT id, role FROM users WHERE id != $1 AND role::jsonb @> $2::jsonb`,
-            [userId, JSON.stringify([requestedRole])]
-        );
-        const previousHolders = holdersRes.rows;
+        // --- Role Handover: Only strip temple-level leadership roles (11, 12, 13) from previous holders ---
+        // Center-level operational roles (14-17, 20-33) are per-center/multi-user and must NOT be stripped globally across centers.
+        if ([11, 12, 13].includes(requestedRole)) {
+            const { query: rawQuery } = await import('@/lib/db');
+            const holdersRes = await rawQuery(
+                `SELECT id, role FROM users WHERE id != $1 AND $2 = ANY(role)`,
+                [userId, requestedRole]
+            );
+            const previousHolders = holdersRes.rows;
 
-        if (previousHolders && previousHolders.length > 0) {
-            console.log(`[Role Debug] Stripping role ${requestedRole} from ${previousHolders.length} previous holder(s)`);
+            if (previousHolders && previousHolders.length > 0) {
+                console.log(`[Role Debug] Stripping role ${requestedRole} from ${previousHolders.length} previous holder(s)`);
 
-            for (const holder of previousHolders) {
-                const holderRoles: any[] = Array.isArray(holder.role) ? holder.role : [holder.role];
-                const stripped = holderRoles.map(Number).filter((r: number) => r !== requestedRole);
-                const updatedRoles = stripped.length > 0 ? stripped : [1];
+                for (const holder of previousHolders) {
+                    const holderRoles: any[] = Array.isArray(holder.role) ? holder.role : [holder.role];
+                    const stripped = holderRoles.map(Number).filter((r: number) => r !== requestedRole);
+                    const updatedRoles = stripped.length > 0 ? stripped : [1];
 
-                const { error: stripError } = await supabase
-                    .from('users')
-                    .update({ role: updatedRoles, updated_at: new Date().toISOString() })
-                    .eq('id', holder.id);
-
-                if (stripError) {
-                    console.error(`[Role Debug] Failed to strip role from previous holder ${holder.id}:`, stripError);
-                } else {
-                    console.log(`[Role Debug] ✅ Stripped role ${requestedRole} from user ${holder.id} → new roles:`, updatedRoles);
+                    await supabase
+                        .from('users')
+                        .update({ role: updatedRoles, updated_at: new Date().toISOString() })
+                        .eq('id', holder.id);
                 }
             }
         }

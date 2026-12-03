@@ -45,14 +45,20 @@ export default function CentersPage() {
     projectManagerId?: string;
     projectAdvisorId?: string;
     actingManagerId?: string;
+    ocId?: string;
+    careGiverId?: string;
+    youthPreacherId?: string;
     internalManagerId?: string;
-    preachingCoordinatorId?: string;
+    preachingCoordinatorIds: string[];
     morningProgramInChargeId?: string;
-    mentorId?: string;
-    frontlinerId?: string;
+    mentorIds: string[];
+    frontlinerIds: string[];
     accountantId?: string;
     kitchenHeadId?: string;
     studyInChargeId?: string;
+    eventAdminId?: string;
+    easyInchargeIds: string[];
+    prernaInchargeIds: string[];
   }>({
     name: '',
     templeId: '',
@@ -61,15 +67,22 @@ export default function CentersPage() {
     projectManagerId: '',
     projectAdvisorId: '',
     actingManagerId: '',
+    ocId: '',
+    careGiverId: '',
+    youthPreacherId: '',
     internalManagerId: '',
-    preachingCoordinatorId: '',
+    preachingCoordinatorIds: [],
     morningProgramInChargeId: '',
-    mentorId: '',
-    frontlinerId: '',
+    mentorIds: [],
+    frontlinerIds: [],
     accountantId: '',
     kitchenHeadId: '',
-    studyInChargeId: ''
+    studyInChargeId: '',
+    eventAdminId: '',
+    easyInchargeIds: [],
+    prernaInchargeIds: []
   });
+  const [multiRoleSearch, setMultiRoleSearch] = useState<Record<string, string>>({});
 
   const [isEditing, setIsEditing] = useState(false);
 
@@ -166,16 +179,16 @@ export default function CentersPage() {
   // Filter & Sort centers based on search, state, city, temple, and sort order
   const filteredCenters = centers
     .filter(center => {
-      const matchesSearch = 
+      const matchesSearch =
         center.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         center.city.toLowerCase().includes(searchTerm.toLowerCase()) ||
         center.state.toLowerCase().includes(searchTerm.toLowerCase()) ||
         (center.temple_name || '').toLowerCase().includes(searchTerm.toLowerCase());
-      
+
       const matchesState = selectedState === 'All' || center.state === selectedState;
       const matchesCity = selectedCity === 'All' || center.city === selectedCity;
       const matchesTemple = selectedTemple === 'All' || center.temple_name === selectedTemple;
-      
+
       return matchesSearch && matchesState && matchesCity && matchesTemple;
     })
     .sort((a, b) => {
@@ -348,14 +361,22 @@ export default function CentersPage() {
     const selectedPM = users.find(u => u.id === newCenter.projectManagerId);
     const selectedPA = users.find(u => u.id === newCenter.projectAdvisorId);
     const selectedAM = users.find(u => u.id === newCenter.actingManagerId);
+    const selectedOC = users.find(u => u.id === newCenter.ocId);
+    const selectedCG = users.find(u => u.id === newCenter.careGiverId);
+    const selectedYP = users.find(u => u.id === newCenter.youthPreacherId);
     const selectedIM = users.find(u => u.id === newCenter.internalManagerId);
-    const selectedPC = users.find(u => u.id === newCenter.preachingCoordinatorId);
     const selectedMP = users.find(u => u.id === newCenter.morningProgramInChargeId);
-    const selectedMentor = users.find(u => u.id === newCenter.mentorId);
-    const selectedFL = users.find(u => u.id === newCenter.frontlinerId);
     const selectedACC = users.find(u => u.id === newCenter.accountantId);
     const selectedKH = users.find(u => u.id === newCenter.kitchenHeadId);
     const selectedSI = users.find(u => u.id === newCenter.studyInChargeId);
+    const selectedEA = users.find(u => u.id === newCenter.eventAdminId);
+
+    const resolveNames = (ids: string[]) => ids.map(id => users.find(u => u.id === id)?.name || '');
+    const pcNames = resolveNames(newCenter.preachingCoordinatorIds);
+    const mentorNames = resolveNames(newCenter.mentorIds);
+    const flNames = resolveNames(newCenter.frontlinerIds);
+    const easyNames = resolveNames(newCenter.easyInchargeIds);
+    const prernaNames = resolveNames(newCenter.prernaInchargeIds);
 
     const payload = {
       id: isEditing ? newCenter.id : undefined,
@@ -372,22 +393,40 @@ export default function CentersPage() {
       project_advisor_name: selectedPA?.name || null,
       acting_manager_id: newCenter.actingManagerId || null,
       acting_manager_name: selectedAM?.name || null,
+      oc_id: newCenter.ocId || null,
+      oc_name: selectedOC?.name || null,
+      care_giver_id: newCenter.careGiverId || null,
+      care_giver_name: selectedCG?.name || null,
+      youth_preacher_id: newCenter.youthPreacherId || null,
+      youth_preacher_name: selectedYP?.name || null,
       internal_manager_id: newCenter.internalManagerId || null,
       internal_manager_name: selectedIM?.name || null,
-      preaching_coordinator_id: newCenter.preachingCoordinatorId || null,
-      preaching_coordinator_name: selectedPC?.name || null,
+      preaching_coordinator_id: newCenter.preachingCoordinatorIds[0] || null,
+      preaching_coordinator_name: pcNames[0] || null,
+      preaching_coordinator_ids: newCenter.preachingCoordinatorIds,
+      preaching_coordinator_names: pcNames,
       morning_program_in_charge_id: newCenter.morningProgramInChargeId || null,
       morning_program_in_charge_name: selectedMP?.name || null,
-      mentor_id: newCenter.mentorId || null,
-      mentor_name: selectedMentor?.name || null,
-      frontliner_id: newCenter.frontlinerId || null,
-      frontliner_name: selectedFL?.name || null,
+      mentor_id: newCenter.mentorIds[0] || null,
+      mentor_name: mentorNames[0] || null,
+      mentor_ids: newCenter.mentorIds,
+      mentor_names: mentorNames,
+      frontliner_id: newCenter.frontlinerIds[0] || null,
+      frontliner_name: flNames[0] || null,
+      frontliner_ids: newCenter.frontlinerIds,
+      frontliner_names: flNames,
       accountant_id: newCenter.accountantId || null,
       accountant_name: selectedACC?.name || null,
       kitchen_head_id: newCenter.kitchenHeadId || null,
       kitchen_head_name: selectedKH?.name || null,
       study_in_charge_id: newCenter.studyInChargeId || null,
-      study_in_charge_name: selectedSI?.name || null
+      study_in_charge_name: selectedSI?.name || null,
+      event_admin_id: newCenter.eventAdminId || null,
+      event_admin_name: selectedEA?.name || null,
+      easy_incharge_ids: newCenter.easyInchargeIds,
+      easy_incharge_names: easyNames,
+      prerna_incharge_ids: newCenter.prernaInchargeIds,
+      prerna_incharge_names: prernaNames
     };
 
     try {
@@ -407,9 +446,12 @@ export default function CentersPage() {
         setNewCenter({
           name: '', templeId: '', address: '', contact: '',
           projectManagerId: '', projectAdvisorId: '', actingManagerId: '',
-          internalManagerId: '', preachingCoordinatorId: '', morningProgramInChargeId: '',
-          mentorId: '', frontlinerId: '', accountantId: '', kitchenHeadId: '', studyInChargeId: ''
+          ocId: '', careGiverId: '', youthPreacherId: '',
+          internalManagerId: '', preachingCoordinatorIds: [], morningProgramInChargeId: '',
+          mentorIds: [], frontlinerIds: [], accountantId: '', kitchenHeadId: '',
+          studyInChargeId: '', eventAdminId: '', easyInchargeIds: [], prernaInchargeIds: []
         });
+        setMultiRoleSearch({});
         setIsEditing(false);
         setShowAddModal(false);
         loadCenters();
@@ -429,6 +471,22 @@ export default function CentersPage() {
     // Resolve temple ID if needed
     const matchedTemple = temples.find(t => t.id === center.temple_id || (center.temple_name && t.name?.toLowerCase() === center.temple_name?.toLowerCase()));
 
+    const parseArr = (raw: any, fallbackId?: string): string[] => {
+      let arr: string[] = [];
+      if (Array.isArray(raw)) arr = raw;
+      else if (typeof raw === 'string') {
+        try { arr = JSON.parse(raw || '[]'); } catch { arr = []; }
+      }
+      if (arr.length === 0 && fallbackId) arr = [fallbackId];
+      return arr.filter(Boolean);
+    };
+
+    const pcIds = parseArr(center.preaching_coordinator_ids, center.preaching_coordinator_id);
+    const mIds = parseArr(center.mentor_ids, center.mentor_id);
+    const flIds = parseArr(center.frontliner_ids, center.frontliner_id);
+    const easyIds = parseArr(center.easy_incharge_ids, center.easy_incharge_id);
+    const prernaIds = parseArr(center.prerna_incharge_ids, center.prerna_incharge_id);
+
     // Populate form with center data
     setNewCenter({
       id: center.id,
@@ -439,26 +497,36 @@ export default function CentersPage() {
       projectManagerId: center.project_manager_id || '',
       projectAdvisorId: center.project_advisor_id || '',
       actingManagerId: center.acting_manager_id || '',
+      ocId: center.oc_id || '',
+      careGiverId: center.care_giver_id || '',
+      youthPreacherId: center.youth_preacher_id || '',
       internalManagerId: center.internal_manager_id || '',
-      preachingCoordinatorId: center.preaching_coordinator_id || '',
+      preachingCoordinatorIds: pcIds,
       morningProgramInChargeId: center.morning_program_in_charge_id || '',
-      mentorId: center.mentor_id || '',
-      frontlinerId: center.frontliner_id || '',
+      mentorIds: mIds,
+      frontlinerIds: flIds,
       accountantId: center.accountant_id || '',
       kitchenHeadId: center.kitchen_head_id || '',
-      studyInChargeId: center.study_in_charge_id || ''
+      studyInChargeId: center.study_in_charge_id || '',
+      eventAdminId: center.event_admin_id || '',
+      easyInchargeIds: easyIds,
+      prernaInchargeIds: prernaIds
     });
+    setMultiRoleSearch({});
 
     const missingUsers: any[] = [];
     const checkAndAdd = (id: string | undefined | null, name: string | undefined | null) => {
-        if (id && name && !users.some(u => u.id === id)) {
-            missingUsers.push({ id, name, email: name + ' (Unlinked User)' });
-        }
+      if (id && name && !users.some(u => u.id === id) && !missingUsers.some(u => u.id === id)) {
+        missingUsers.push({ id, name, email: name + ' (Unlinked User)' });
+      }
     };
 
     checkAndAdd(center.project_manager_id, center.project_manager_name);
     checkAndAdd(center.project_advisor_id, center.project_advisor_name);
     checkAndAdd(center.acting_manager_id, center.acting_manager_name);
+    checkAndAdd(center.oc_id, center.oc_name);
+    checkAndAdd(center.care_giver_id, center.care_giver_name);
+    checkAndAdd(center.youth_preacher_id, center.youth_preacher_name);
     checkAndAdd(center.internal_manager_id, center.internal_manager_name);
     checkAndAdd(center.preaching_coordinator_id, center.preaching_coordinator_name);
     checkAndAdd(center.morning_program_in_charge_id, center.morning_program_in_charge_name);
@@ -467,9 +535,24 @@ export default function CentersPage() {
     checkAndAdd(center.accountant_id, center.accountant_name);
     checkAndAdd(center.kitchen_head_id, center.kitchen_head_name);
     checkAndAdd(center.study_in_charge_id, center.study_in_charge_name);
+    checkAndAdd(center.event_admin_id, center.event_admin_name);
+
+    const checkArrAndAdd = (ids: string[], rawNames: any) => {
+      let names: string[] = [];
+      if (Array.isArray(rawNames)) names = rawNames;
+      else if (typeof rawNames === 'string') {
+        try { names = JSON.parse(rawNames || '[]'); } catch { names = []; }
+      }
+      ids.forEach((id, idx) => checkAndAdd(id, names[idx]));
+    };
+    checkArrAndAdd(pcIds, center.preaching_coordinator_names);
+    checkArrAndAdd(mIds, center.mentor_names);
+    checkArrAndAdd(flIds, center.frontliner_names);
+    checkArrAndAdd(easyIds, center.easy_incharge_names);
+    checkArrAndAdd(prernaIds, center.prerna_incharge_names);
 
     if (missingUsers.length > 0) {
-        setUsers(prev => [...prev, ...missingUsers]);
+      setUsers(prev => [...prev, ...missingUsers]);
     }
 
     setIsEditing(true);
@@ -517,7 +600,15 @@ export default function CentersPage() {
           <div className="flex gap-3">
             <button
               onClick={() => {
-                setNewCenter({ name: '', templeId: '', address: '', contact: '' });
+                setNewCenter({
+                  name: '', templeId: '', address: '', contact: '',
+                  projectManagerId: '', projectAdvisorId: '', actingManagerId: '',
+                  ocId: '', careGiverId: '', youthPreacherId: '',
+                  internalManagerId: '', preachingCoordinatorIds: [], morningProgramInChargeId: '',
+                  mentorIds: [], frontlinerIds: [], accountantId: '', kitchenHeadId: '',
+                  studyInChargeId: '', eventAdminId: '', easyInchargeIds: [], prernaInchargeIds: []
+                });
+                setMultiRoleSearch({});
                 setIsEditing(false);
                 setShowAddModal(true);
               }}
@@ -602,7 +693,7 @@ export default function CentersPage() {
             </select>
           </div>
         </div>
-        
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-gray-100">
           <div>
             <label className="block text-xs font-semibold text-gray-500 mb-1 uppercase tracking-wider">Filter State</label>
@@ -825,7 +916,7 @@ export default function CentersPage() {
                 <span className="text-xs">per page</span>
               </div>
             </div>
-            
+
             {totalPages > 1 && (
               <div className="flex gap-2">
                 <button
@@ -965,149 +1056,166 @@ export default function CentersPage() {
                         className="w-full"
                       />
                     </div>
+
+                    {/* OC (17) - Optional */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
+                        OC (17) <span className="text-gray-400 font-normal normal-case">(Optional)</span>
+                      </label>
+                      <SearchableSelect
+                        options={users}
+                        value={newCenter.ocId || ''}
+                        onChange={(val) => setNewCenter({ ...newCenter, ocId: val })}
+                        placeholder="Search OC..."
+                        valueProperty="id"
+                        allowClear
+                        allowNone
+                        className="w-full"
+                      />
+                    </div>
                   </div>
                 </div>
 
-                {/* Section: Identifying Roles (Roles 22-29) */}
-                <div className="bg-blue-50/30 p-4 rounded-xl border border-blue-100/50">
-                  <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                    <CheckCircle className="h-4 w-4 text-blue-500" /> Identifying Roles
+                {/* Section: Service Team & Operational Roles */}
+                <div className="bg-blue-50/30 p-4 rounded-xl border border-blue-100/50 space-y-5">
+                  <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                    <CheckCircle className="h-4 w-4 text-blue-500" /> Service Team &amp; Operational Roles
                   </h3>
+
+                  {/* Single-Lead Roles */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Internal Manager (22) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Internal Manager (22)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.internalManagerId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, internalManagerId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
+                    {[
+                      { key: 'careGiverId' as const, label: 'Care Giver (20)' },
+                      { key: 'youthPreacherId' as const, label: 'Youth Preacher (21)' },
+                      { key: 'internalManagerId' as const, label: 'Internal Manager (22)' },
+                      { key: 'morningProgramInChargeId' as const, label: 'Morning Program IC (24)' },
+                      { key: 'accountantId' as const, label: 'Accountant (27)' },
+                      { key: 'kitchenHeadId' as const, label: 'Kitchen Head (28)' },
+                      { key: 'studyInChargeId' as const, label: 'Study In-charge (29)' },
+                      { key: 'eventAdminId' as const, label: 'Event Admin (30)' },
+                    ].map((roleDef) => (
+                      <div key={roleDef.key}>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
+                          {roleDef.label}
+                        </label>
+                        <SearchableSelect
+                          options={users}
+                          value={(newCenter as any)[roleDef.key] || ''}
+                          onChange={(val) => setNewCenter({ ...newCenter, [roleDef.key]: val })}
+                          placeholder="Search..."
+                          valueProperty="id"
+                          allowClear
+                          allowNone
+                          className="w-full"
+                        />
+                      </div>
+                    ))}
+                  </div>
 
-                    {/* Preaching Coordinator (23) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Preaching Coord. (23)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.preachingCoordinatorId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, preachingCoordinatorId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
+                  {/* Multi-User Roles (Tick-box Selection) */}
+                  <div className="pt-3 border-t border-blue-100/80 space-y-4">
+                    <div className="text-xs font-bold text-teal-800 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-teal-600" />
+                      <span>Multi-User Roles (Tick-Box Selection)</span>
                     </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {[
+                        { key: 'preachingCoordinatorIds' as const, label: 'Preaching Coord. (23)' },
+                        { key: 'mentorIds' as const, label: 'Mentor (25)' },
+                        { key: 'frontlinerIds' as const, label: 'Frontliner (26)' },
+                        { key: 'easyInchargeIds' as const, label: 'Easy Incharge (32)' },
+                        { key: 'prernaInchargeIds' as const, label: 'Prerna Incharge (33)' },
+                      ].map((multiDef) => {
+                        const selectedIds: string[] = newCenter[multiDef.key] || [];
+                        const q = (multiRoleSearch[multiDef.key] || '').trim().toLowerCase();
+                        const filtered = q
+                          ? users.filter(u =>
+                            (u.name || '').toLowerCase().includes(q) ||
+                            (u.email || '').toLowerCase().includes(q)
+                          )
+                          : users;
 
-                    {/* Morning Program In-charge (24) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Morning Program IC (24)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.morningProgramInChargeId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, morningProgramInChargeId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
+                        return (
+                          <div key={multiDef.key} className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5 shadow-2xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                                {multiDef.label}
+                              </label>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${selectedIds.length > 0 ? 'bg-teal-100 text-teal-800' : 'bg-slate-100 text-slate-500'
+                                }`}>
+                                {selectedIds.length} Selected
+                              </span>
+                            </div>
 
-                    {/* Mentor (25) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Mentor (25)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.mentorId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, mentorId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
+                            {/* Search input */}
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={multiRoleSearch[multiDef.key] || ''}
+                                onChange={(e) => setMultiRoleSearch(prev => ({ ...prev, [multiDef.key]: e.target.value }))}
+                                placeholder="Search devotee..."
+                                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 outline-none focus:border-teal-500 focus:bg-white"
+                              />
+                            </div>
 
-                    {/* Frontliner (26) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Frontliner (26)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.frontlinerId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, frontlinerId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
+                            {/* Scrollable tick-box list */}
+                            <div className="max-h-40 overflow-y-auto space-y-1 pr-1 rounded-lg border border-slate-100 bg-slate-50/50 p-1.5">
+                              {filtered.length === 0 ? (
+                                <p className="text-[11px] text-slate-400 text-center py-3">No matching users</p>
+                              ) : (
+                                filtered.map(u => {
+                                  const checked = selectedIds.includes(u.id);
+                                  return (
+                                    <label
+                                      key={u.id}
+                                      className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${checked ? 'bg-teal-50 text-teal-900 border border-teal-200' : 'bg-white hover:bg-slate-100 text-slate-700'
+                                        }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {
+                                          const nextIds = checked
+                                            ? selectedIds.filter(id => id !== u.id)
+                                            : [...selectedIds, u.id];
+                                          setNewCenter({ ...newCenter, [multiDef.key]: nextIds });
+                                        }}
+                                        className="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500 shrink-0"
+                                      />
+                                      <span className="text-xs font-semibold truncate">{u.name}</span>
+                                    </label>
+                                  );
+                                })
+                              )}
+                            </div>
 
-                    {/* Accountant (27) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Accountant (27)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.accountantId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, accountantId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
-
-                    {/* Kitchen Head (28) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Kitchen Head (28)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.kitchenHeadId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, kitchenHeadId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
-                    </div>
-
-                    {/* Study In-charge (29) */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
-                        Study In-charge (29)
-                      </label>
-                      <SearchableSelect
-                        options={users}
-                        value={newCenter.studyInChargeId || ''}
-                        onChange={(val) => setNewCenter({ ...newCenter, studyInChargeId: val })}
-                        placeholder="Search..."
-                        valueProperty="id"
-                        allowClear
-                        allowNone
-                        className="w-full"
-                      />
+                            {/* Selected chips */}
+                            {selectedIds.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {selectedIds.map(id => {
+                                  const u = users.find(x => x.id === id);
+                                  return (
+                                    <span
+                                      key={id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-teal-100 text-teal-800 rounded-full text-[10px] font-bold"
+                                    >
+                                      <span className="truncate max-w-[120px]">{u?.name || 'User'}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setNewCenter({ ...newCenter, [multiDef.key]: selectedIds.filter(x => x !== id) })}
+                                        className="text-teal-600 hover:text-rose-600"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
