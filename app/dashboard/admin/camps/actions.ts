@@ -3505,6 +3505,60 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
           [cleanEmail, cleanPhone]
         );
         pendingGatewayPayments = pendingOrdersRes.rows;
+
+        // Also check recent 'created' orders (last 7 days) where payment_id is still NULL in DB
+        // (e.g., user paid via UPI/browser closed before callback updated camp_payment_orders)
+        const recentCreatedRes = await query(
+          `SELECT
+             o.id, o.camp_id, o.order_id, o.payment_id, o.payer_name, o.payer_email, o.payer_contact,
+             o.amount, o.status, o.booking_status, o.error_message, o.created_at,
+             c.title AS camp_title, c.slug AS camp_slug
+           FROM camp_payment_orders o
+           JOIN camps c ON c.id = o.camp_id
+           WHERE o.payment_id IS NULL
+             AND COALESCE(o.status, 'created') IN ('created', 'attempted')
+             AND COALESCE(o.booking_status, '') <> 'confirmed'
+             AND o.created_at >= NOW() - INTERVAL '7 days'
+             AND (
+               ($1 <> '' AND LOWER(o.payer_email) = $1) OR
+               ($2 <> '' AND RIGHT(REGEXP_REPLACE(COALESCE(o.payer_contact, ''), '[^0-9]', '', 'g'), 10) = $2)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM camp_registrations r WHERE r.order_id = o.order_id
+             )
+           ORDER BY o.created_at DESC
+           LIMIT 3`,
+          [cleanEmail, cleanPhone]
+        );
+
+        if (recentCreatedRes.rows.length > 0) {
+          const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID;
+          const keySecret = process.env.RAZORPAY_KEY_SECRET;
+          if (keyId && keySecret) {
+            const Razorpay = (await import('razorpay')).default;
+            const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
+            for (const ord of recentCreatedRes.rows) {
+              try {
+                const rzpPayments = await rzp.orders.fetchPayments(ord.order_id);
+                const captured = (rzpPayments?.items || []).find((p: any) => p.status === 'captured');
+                if (captured) {
+                  // Persist payment_id on the order row so future lookups are instant
+                  await query(
+                    `UPDATE camp_payment_orders SET payment_id = $1, status = 'captured', updated_at = NOW() WHERE id = $2`,
+                    [captured.id, ord.id]
+                  );
+                  pendingGatewayPayments.push({
+                    ...ord,
+                    payment_id: captured.id,
+                    status: 'captured',
+                  });
+                }
+              } catch (rzpErr) {
+                // Ignore individual order lookup failures
+              }
+            }
+          }
+        }
       } catch (pErr) {
         console.warn('Could not query pending gateway payments:', pErr);
       }
