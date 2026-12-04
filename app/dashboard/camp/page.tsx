@@ -827,7 +827,7 @@ function CampDashboardContent() {
         if (cen.toLowerCase() === 'other') return oth || 'Other';
         return cen;
       }
-      return 'Central VOICE';
+      return '';
     })();
 
     const resolvedUserTemple = (() => {
@@ -915,15 +915,26 @@ function CampDashboardContent() {
       return;
     }
 
-    const targetCenter = (
+    const rawCenter = (
       centerCandidate ||
       managerAssignedCenter ||
       formData.voiceName ||
       userData?.hierarchy?.currentCenter ||
       userData?.hierarchy?.center ||
       (userData as any)?.center ||
-      'Central VOICE'
+      ''
     ).trim();
+    const targetCenter = (rawCenter.toLowerCase() === 'none' || rawCenter.toLowerCase() === 'other') ? '' : rawCenter;
+
+    if (!targetCenter) {
+      setPocDetails({
+        pocName: camp.default_poc_name || userData?.name || '',
+        pocContact: camp.default_poc_contact || (userData?.phone ? userData.phone.replace(/[^0-9]/g, '').slice(-10) : ''),
+      });
+      setPocConfirmed(false);
+      setPocEditing(true);
+      return;
+    }
 
     setPocLoading(true);
     setPocError(null);
@@ -970,6 +981,20 @@ function CampDashboardContent() {
     const cleanPhone = pocDetails.pocContact.replace(/[^0-9]/g, '').slice(-10);
     if (cleanPhone.length < 10) {
       setPocError('Please enter a valid 10-digit mobile number');
+      return;
+    }
+
+    // For students (!isManager), confirm POC locally for their own booking ONLY — never overwrite shared center POC in DB
+    if (!isManager) {
+      setPocDetails({
+        pocName: pocDetails.pocName.trim(),
+        pocContact: cleanPhone,
+      });
+      setPocConfirmed(true);
+      setPocEditing(false);
+      setPocError(null);
+      setDraftToast({ type: 'success', message: 'POC details confirmed for your booking!' });
+      setTimeout(() => setDraftToast(null), 4000);
       return;
     }
 
@@ -3012,14 +3037,27 @@ function CampDashboardContent() {
     setTimeout(() => setCopiedBankField(null), 2000);
   };
 
-  const effectiveCenter = (
-    managerAssignedCenter ||
-    formData.voiceName ||
-    userData?.hierarchy?.currentCenter ||
-    userData?.hierarchy?.center ||
-    (userData as any)?.center ||
-    'Central VOICE'
-  ).trim();
+  const effectiveCenter = (() => {
+    const raw = (
+      managerAssignedCenter ||
+      formData.voiceName ||
+      userData?.hierarchy?.currentCenter ||
+      userData?.hierarchy?.center ||
+      (userData as any)?.center ||
+      ''
+    ).trim();
+    if (raw && raw.toLowerCase() !== 'none' && raw.toLowerCase() !== 'other') return raw;
+    const fallbackTemple = (
+      (userData as any)?.other_temple ||
+      userData?.hierarchy?.otherTemple ||
+      (userData as any)?.current_temple ||
+      userData?.hierarchy?.currentTemple ||
+      ''
+    ).trim();
+    return (fallbackTemple && fallbackTemple.toLowerCase() !== 'other' && fallbackTemple.toLowerCase() !== 'none')
+      ? fallbackTemple
+      : 'Independent / No Center';
+  })();
 
   return (
     <>
@@ -4482,7 +4520,9 @@ function CampDashboardContent() {
                           </div>
                           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1">
                             <span className="text-[10.5px] text-slate-500">
-                              ℹ️ Shared for {effectiveCenter} center. Accessible by all center coordinators.
+                              {isManager
+                                ? `ℹ️ Shared for ${effectiveCenter} center. Accessible by all center coordinators.`
+                                : 'ℹ️ Applies to your personal booking only (will not overwrite center POC).'}
                             </span>
                             <button
                               type="submit"
