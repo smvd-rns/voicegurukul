@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 
+const ALLOWED_ATTEMPT_STATUSES = new Set(['failed', 'attempted']);
+
 export async function POST(req: NextRequest) {
   try {
     const {
@@ -15,6 +17,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Order ID or Payment ID is required' }, { status: 400 });
     }
 
+    const safeStatus = ALLOWED_ATTEMPT_STATUSES.has(String(status || '').toLowerCase())
+      ? String(status).toLowerCase()
+      : 'failed';
+
     if (orderId) {
       await query(
         `UPDATE camp_payment_orders 
@@ -24,8 +30,9 @@ export async function POST(req: NextRequest) {
            error_code = COALESCE($3, error_code),
            error_message = COALESCE($4, error_message),
            updated_at = NOW()
-         WHERE order_id = $5`,
-        [status || 'failed', paymentId || null, errorCode || null, errorMessage || null, orderId]
+         WHERE order_id = $5
+           AND COALESCE(LOWER(status), '') NOT IN ('paid', 'captured', 'completed')`,
+        [safeStatus, paymentId || null, errorCode || null, errorMessage || null, orderId]
       );
     } else if (paymentId) {
       await query(
@@ -35,8 +42,9 @@ export async function POST(req: NextRequest) {
            error_code = COALESCE($2, error_code),
            error_message = COALESCE($3, error_message),
            updated_at = NOW()
-         WHERE payment_id = $4`,
-        [status || 'failed', errorCode || null, errorMessage || null, paymentId]
+         WHERE payment_id = $4
+           AND COALESCE(LOWER(status), '') NOT IN ('paid', 'captured', 'completed')`,
+        [safeStatus, errorCode || null, errorMessage || null, paymentId]
       );
     }
 

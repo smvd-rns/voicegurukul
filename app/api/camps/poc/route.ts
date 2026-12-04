@@ -5,6 +5,11 @@ import { isCampManagerialUser } from '@/lib/utils/roles';
 
 export async function GET(req: NextRequest) {
   try {
+    const sessionUser = (await getAuthUserFromRequest(req)) || (await getAuthUserFromCookies());
+    if (!sessionUser?.id) {
+      return NextResponse.json({ success: false, error: 'Unauthorized: Login required to view center POC details' }, { status: 401 });
+    }
+
     const { searchParams } = new URL(req.url);
     const campId = searchParams.get('campId');
     const centerName = searchParams.get('centerName');

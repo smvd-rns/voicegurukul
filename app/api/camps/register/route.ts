@@ -11,6 +11,7 @@ import { sendCampDevoteeWelcomeAccountEmail, sendCampTransferPendingPocEmail } f
 import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
   let body: any = null;
@@ -30,6 +31,16 @@ export async function POST(req: NextRequest) {
     let deductionSource = body.deductionSource;
 
     const sessionUser = await getAuthUserFromCookies();
+
+    const rateLimit = await checkRateLimit(req, sessionUser?.id || null, {
+      action: 'camp_register',
+      limit: 20,
+      windowMs: 5 * 60 * 1000,
+      blockDurationMs: 5 * 60 * 1000,
+    });
+    if (rateLimit.blocked) {
+      return NextResponse.json({ error: rateLimit.message || 'Too many registration requests. Please try again shortly.' }, { status: 429 });
+    }
 
     if (!campId || !Array.isArray(entries) || entries.length === 0) {
       return NextResponse.json({ error: 'Valid camp ID and participant entries are required' }, { status: 400 });
@@ -513,18 +524,37 @@ export async function POST(req: NextRequest) {
         }
       }
     } else if (paymentMethod === 'INTER_TEMPLE_TRANSFER' || paymentMethod === 'ITT') {
+      if (!sessionUser?.id) {
+        return NextResponse.json({
+          error: 'ISKCON to ISKCON Transfer requires a logged-in account. Please sign in and try again.'
+        }, { status: 401 });
+      }
       if (serverFinalTotal < 10000) {
         return NextResponse.json({
           error: 'ISKCON to ISKCON Transfer is only available for payments of ₹10,000 and above.'
         }, { status: 400 });
       }
-      const screenshot = body.payment_screenshot_url || body.paymentScreenshotUrl;
-      const ref = body.transaction_ref || body.transactionRef;
-      if (!screenshot) {
-        return NextResponse.json({ error: 'Payment screenshot proof is required for ISKCON to ISKCON Transfer' }, { status: 400 });
+      const screenshot = String(body.payment_screenshot_url || body.paymentScreenshotUrl || '').trim();
+      const ref = String(body.transaction_ref || body.transactionRef || '').trim();
+      if (!screenshot || (!screenshot.startsWith('https://') && !screenshot.startsWith('/'))) {
+        return NextResponse.json({ error: 'Valid payment screenshot proof URL is required for ISKCON to ISKCON Transfer' }, { status: 400 });
       }
-      if (!ref) {
-        return NextResponse.json({ error: 'Transaction Reference / UTR number is required for ISKCON to ISKCON Transfer' }, { status: 400 });
+      if (!ref || ref.length < 4) {
+        return NextResponse.json({ error: 'Valid Transaction Reference / UTR number is required for ISKCON to ISKCON Transfer' }, { status: 400 });
+      }
+      const dupRefCheck = await query(
+        `SELECT id FROM camp_registrations
+         WHERE camp_id = $1
+           AND LOWER(TRIM(transaction_ref)) = LOWER(TRIM($2))
+           AND is_cancelled IS NOT TRUE
+           AND payment_status NOT IN ('rejected', 'failed')
+         LIMIT 1`,
+        [campId, ref]
+      );
+      if (dupRefCheck.rows.length > 0) {
+        return NextResponse.json({
+          error: `Transaction Reference / UTR "${ref}" has already been submitted for this camp. Duplicate UTR submissions are not allowed.`
+        }, { status: 400 });
       }
     } else if (paymentMethod === 'COUPON' || paymentMethod === 'ROLE_WAIVER' || paymentMethod === 'FREE') {
       if (paymentMethod === 'COUPON' && !matchedCoupon) {

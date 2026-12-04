@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
 import { calculateDynamicCampCost } from '@/lib/camp-cost';
-import { userHasEligibleRole } from '@/lib/utils/roles';
+import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
+import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
 
@@ -53,6 +54,23 @@ export async function POST(req: NextRequest) {
     const entriesList = Array.isArray(entries) && entries.length > 0 ? entries : [];
     if (entriesList.length === 0) {
       return NextResponse.json({ error: 'At least one participant entry is required to create a payment order.' }, { status: 400 });
+    }
+
+    // Enforce Student single-registration restriction before charging Razorpay
+    if (entriesList.length > 1) {
+      const sessionUser = await getAuthUserFromCookies();
+      const resolvedUserId = sessionUser?.id;
+      if (!resolvedUserId) {
+        return NextResponse.json({
+          error: 'Registering multiple attendees is restricted to center managers. Please log in to your account.'
+        }, { status: 403 });
+      }
+      const uRes = await query('SELECT role FROM users WHERE id = $1', [resolvedUserId]);
+      if (uRes.rows.length === 0 || !isCampManagerialUser(uRes.rows[0].role, camp.payment_config?.allowed_managerial_roles)) {
+        return NextResponse.json({
+          error: 'Student accounts can only register for themselves (1 attendee maximum). Registering multiple attendees is restricted to center managers.'
+        }, { status: 403 });
+      }
     }
 
     // --- Strict Pre-flight Validation: Prevent charging Razorpay if any participant is ineligible ---
