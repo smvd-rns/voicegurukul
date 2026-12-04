@@ -4,6 +4,7 @@ import { query } from '@/lib/db';
 import { calculateDynamicCampCost } from '@/lib/camp-cost';
 import { userHasEligibleRole } from '@/lib/utils/roles';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
+import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
 
 export async function POST(req: NextRequest) {
   try {
@@ -159,6 +160,14 @@ export async function POST(req: NextRequest) {
           }
         }
       }
+    }
+
+    // 0.5 Pre-flight CV Floor Accommodation Capacity Check (Confirmed + Pending IDT/ITT)
+    const capacityCheck = await verifyCampAccommodationCapacity(query, camp, entriesList);
+    if (!capacityCheck.ok) {
+      return NextResponse.json({
+        error: `${capacityCheck.error} Payment cannot be initiated.`
+      }, { status: 400 });
     }
 
     const isLate = Boolean(

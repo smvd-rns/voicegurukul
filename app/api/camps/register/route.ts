@@ -10,6 +10,7 @@ import bcrypt from 'bcryptjs';
 import { sendCampDevoteeWelcomeAccountEmail, sendCampTransferPendingPocEmail } from '@/lib/utils/email';
 import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
+import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
 
 export async function POST(req: NextRequest) {
   let body: any = null;
@@ -211,6 +212,14 @@ export async function POST(req: NextRequest) {
             }
           }
         }
+      }
+    }
+
+    // 1.9 Server-side CV Floor Accommodation Capacity Check for non-Razorpay submissions (IDT / ITT / Coupon)
+    if (paymentMethod !== 'RAZORPAY') {
+      const capacityCheck = await verifyCampAccommodationCapacity(query, camp, entries);
+      if (!capacityCheck.ok) {
+        return NextResponse.json({ error: capacityCheck.error }, { status: 400 });
       }
     }
 
