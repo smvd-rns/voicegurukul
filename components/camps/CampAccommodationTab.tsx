@@ -187,7 +187,13 @@ export default function CampAccommodationTab({
   // 4. Overall Key Metrics
   const metrics = useMemo(() => {
     const totalActive = activeBookings.length;
-    const cvFloorCount = activeBookings.filter((r) => r.stayCategory === 'cv_floor').length;
+    const cvFloorBookings = activeBookings.filter((r) => r.stayCategory === 'cv_floor');
+    const cvFloorCount = cvFloorBookings.length;
+    const cvConfirmedCount = cvFloorBookings.filter((r) => r.payment_status === 'completed').length;
+    const cvPendingCount = cvFloorBookings.filter(
+      (r) => r.payment_status === 'processing' || r.payment_status === 'pending'
+    ).length;
+
     const outsideHotelCount = activeBookings.filter((r) => r.stayCategory === 'outside_hotel').length;
     const ashramCount = activeBookings.filter((r) => r.stayCategory === 'ashram').length;
     const dayScholarCount = activeBookings.filter((r) => r.stayCategory === 'day_scholar').length;
@@ -195,14 +201,20 @@ export default function CampAccommodationTab({
 
     const remainingCvSpots = cvFloorCapacity > 0 ? Math.max(0, cvFloorCapacity - cvFloorCount) : 0;
     const cvOccupancyPercent = cvFloorCapacity > 0 ? Math.min(100, Math.round((cvFloorCount / cvFloorCapacity) * 100)) : 0;
+    const cvConfirmedPercent = cvFloorCapacity > 0 ? Math.min(100, Math.round((cvConfirmedCount / cvFloorCapacity) * 100)) : 0;
+    const cvPendingPercent = cvFloorCapacity > 0 ? Math.min(100 - cvConfirmedPercent, Math.round((cvPendingCount / cvFloorCapacity) * 100)) : 0;
     const isCvFull = cvFloorCapacity > 0 && cvFloorCount >= cvFloorCapacity;
 
     return {
       totalActive,
       cvFloorCount,
+      cvConfirmedCount,
+      cvPendingCount,
       cvFloorCapacity,
       remainingCvSpots,
       cvOccupancyPercent,
+      cvConfirmedPercent,
+      cvPendingPercent,
       isCvFull,
       outsideHotelCount,
       ashramCount,
@@ -271,15 +283,23 @@ export default function CampAccommodationTab({
       const endIdx = matchDateToIndex(b.end_date);
 
       let bookedCount = 0;
+      let confirmedCount = 0;
+      let pendingCount = 0;
       for (const reg of activeBookings) {
         if (reg.stayCategory === 'cv_floor') {
           // Overlap check
-          if (startIdx >= 0 && endIdx >= 0) {
-            if (!(reg.endIdx < startIdx || reg.startIdx > endIdx)) {
-              bookedCount++;
-            }
-          } else {
+          const matchesBatch =
+            startIdx >= 0 && endIdx >= 0
+              ? !(reg.endIdx < startIdx || reg.startIdx > endIdx)
+              : true;
+
+          if (matchesBatch) {
             bookedCount++;
+            if (reg.payment_status === 'completed') {
+              confirmedCount++;
+            } else if (reg.payment_status === 'processing' || reg.payment_status === 'pending') {
+              pendingCount++;
+            }
           }
         }
       }
@@ -287,11 +307,17 @@ export default function CampAccommodationTab({
       const isFull = bCap > 0 && bookedCount >= bCap;
       const remaining = bCap > 0 ? Math.max(0, bCap - bookedCount) : 0;
       const percent = bCap > 0 ? Math.min(100, Math.round((bookedCount / bCap) * 100)) : 0;
+      const confirmedPercent = bCap > 0 ? Math.min(100, Math.round((confirmedCount / bCap) * 100)) : 0;
+      const pendingPercent = bCap > 0 ? Math.min(100 - confirmedPercent, Math.round((pendingCount / bCap) * 100)) : 0;
 
       return {
         ...b,
         bCap,
         bookedCount,
+        confirmedCount,
+        pendingCount,
+        confirmedPercent,
+        pendingPercent,
         remaining,
         percent,
         isFull
@@ -502,27 +528,44 @@ export default function CampAccommodationTab({
               </span>
             </div>
             {cvFloorCapacity > 0 && (
-              <div className="mt-2 space-y-1">
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div className="mt-2 space-y-1.5">
+                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden flex">
                   <div
-                    className={`h-full transition-all duration-500 ${
-                      metrics.cvOccupancyPercent >= 100
-                        ? 'bg-rose-600'
-                        : metrics.cvOccupancyPercent >= 80
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-600'
-                    }`}
-                    style={{ width: `${Math.min(100, metrics.cvOccupancyPercent)}%` }}
+                    className="h-full bg-emerald-600 transition-all duration-500"
+                    style={{ width: `${metrics.cvConfirmedPercent}%` }}
+                    title={`Confirmed: ${metrics.cvConfirmedCount}`}
                   />
+                  {metrics.cvPendingPercent > 0 && (
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-500"
+                      style={{ width: `${metrics.cvPendingPercent}%` }}
+                      title={`Pending Approval: ${metrics.cvPendingCount}`}
+                    />
+                  )}
                 </div>
-                <div className="flex justify-between text-[10px] font-bold text-slate-500">
+                <div className="flex justify-between items-center text-[10px] font-bold text-slate-500">
                   <span>{metrics.cvOccupancyPercent}% full</span>
                   <span className={metrics.remainingCvSpots === 0 ? 'text-rose-600 font-black' : 'text-slate-600'}>
-                    {metrics.remainingCvSpots > 0 ? `${metrics.remainingCvSpots} remaining` : 'FULL'}
+                    {metrics.remainingCvSpots > 0 ? `${metrics.remainingCvSpots} free` : 'FULL'}
                   </span>
                 </div>
               </div>
             )}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-100">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                {metrics.cvConfirmedCount} Confirmed
+              </span>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                {metrics.cvPendingCount} Pending
+              </span>
+              {cvFloorCapacity > 0 && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                  {metrics.remainingCvSpots} Free
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -649,18 +692,30 @@ export default function CampAccommodationTab({
                   </span>
                 </div>
 
-                <div className="mt-2.5 space-y-1">
-                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                <div className="mt-2.5 space-y-1.5">
+                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden flex">
                     <div
-                      className={`h-full ${
-                        batch.isFull ? 'bg-rose-600' : batch.percent >= 80 ? 'bg-amber-500' : 'bg-emerald-600'
-                      }`}
-                      style={{ width: `${batch.percent}%` }}
+                      className="h-full bg-emerald-600 transition-all duration-500"
+                      style={{ width: `${batch.confirmedPercent}%` }}
+                      title={`Confirmed: ${batch.confirmedCount}`}
                     />
+                    {batch.pendingPercent > 0 && (
+                      <div
+                        className="h-full bg-amber-400 transition-all duration-500"
+                        style={{ width: `${batch.pendingPercent}%` }}
+                        title={`Pending Approval: ${batch.pendingCount}`}
+                      />
+                    )}
                   </div>
-                  <div className="flex justify-between text-[10px] font-bold text-slate-600">
-                    <span>{batch.bookedCount} / {batch.bCap} Booked</span>
-                    <span>{batch.percent}%</span>
+                  <div className="flex flex-wrap justify-between items-center gap-1 text-[10px] font-bold text-slate-600">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-emerald-700">{batch.confirmedCount} Confirmed</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-amber-700">{batch.pendingCount} Pending</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-slate-500">{batch.remaining} Free</span>
+                    </div>
+                    <span>{batch.bookedCount} / {batch.bCap} ({batch.percent}%)</span>
                   </div>
                 </div>
               </div>
