@@ -639,6 +639,18 @@ export async function POST(req: NextRequest) {
     const screenshotUrl = body.payment_screenshot_url || body.paymentScreenshotUrl || null;
     const transactionRef = body.transaction_ref || body.transactionRef || null;
     const transactionDate = body.transaction_date || body.transactionDate || null;
+    const submittedByUserId = sessionUser?.id || null;
+    const submittedByEmail = (sessionUser?.email || body.email || email || '').trim().toLowerCase() || null;
+
+    try {
+      await query(`
+        ALTER TABLE camp_registrations
+          ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT,
+          ADD COLUMN IF NOT EXISTS submitted_by_email TEXT
+      `);
+    } catch {
+      // ignore schema check warning
+    }
 
     for (const entry of entries) {
       const entryPocName = entry.poc_name || entry.pocName || body.pocName || body.poc_name || 'Participant';
@@ -780,7 +792,8 @@ export async function POST(req: NextRequest) {
           payment_method, payment_status, payment_id, order_id, deduction_source, passcode,
           payment_screenshot_url, transaction_ref, transaction_date,
           is_waiting_list, hotel_receipt_url, hotel_name,
-          verified_at, verified_by
+          verified_at, verified_by,
+          submitted_by_user_id, submitted_by_email
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9,
@@ -793,7 +806,8 @@ export async function POST(req: NextRequest) {
           $32, $33, $34, $35, $36, $37,
           $38, $39, $40,
           $41, $42, $43,
-          $44, $45
+          $44, $45,
+          $46, $47
         ) RETURNING *
       `;
 
@@ -842,7 +856,9 @@ export async function POST(req: NextRequest) {
         entry.hotel_receipt_url || entry.hotelReceiptUrl || null,
         entry.hotel_name || entry.hotelName || null,
         paymentMethod === 'RAZORPAY' ? new Date() : null,
-        paymentMethod === 'RAZORPAY' ? (entry._roleWarning || entry._centerWarning || entry._roundsWarning || entry._duplicateWarning ? 'Razorpay (Restriction Flagged)' : 'Razorpay') : null
+        paymentMethod === 'RAZORPAY' ? (entry._roleWarning || entry._centerWarning || entry._roundsWarning || entry._duplicateWarning ? 'Razorpay (Restriction Flagged)' : 'Razorpay') : null,
+        submittedByUserId,
+        submittedByEmail
       ];
 
       const res = await query(sql, values);

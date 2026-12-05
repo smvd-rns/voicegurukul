@@ -688,12 +688,42 @@ async function ensureCorrectionColumns() {
         ADD COLUMN IF NOT EXISTS correction_requested BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS correction_reason TEXT,
         ADD COLUMN IF NOT EXISTS correction_requested_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS correction_requested_by TEXT
+        ADD COLUMN IF NOT EXISTS correction_requested_by TEXT,
+        ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT,
+        ADD COLUMN IF NOT EXISTS submitted_by_email TEXT
     `);
     _correctionColsEnsured = true;
   } catch (e) {
     console.warn('[ensureCorrectionColumns] schema check warning:', e);
   }
+}
+
+async function resolveBatchSubmitterEmail(firstReg: any): Promise<string> {
+  const directSubmitted = (firstReg?.submitted_by_email || '').trim().toLowerCase();
+  if (directSubmitted && directSubmitted.includes('@')) return directSubmitted;
+
+  if (firstReg?.submitted_by_user_id) {
+    try {
+      const uRes = await query('SELECT email FROM users WHERE id = $1 LIMIT 1', [firstReg.submitted_by_user_id]);
+      const uEmail = (uRes.rows[0]?.email || '').trim().toLowerCase();
+      if (uEmail && uEmail.includes('@')) return uEmail;
+    } catch { /* ignore */ }
+  }
+
+  const pocPhone = String(firstReg?.poc_contact || '').replace(/\D/g, '').slice(-10);
+  if (pocPhone.length === 10) {
+    try {
+      const uRes = await query(
+        `SELECT email FROM users WHERE RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = $1 LIMIT 1`,
+        [pocPhone]
+      );
+      const uEmail = (uRes.rows[0]?.email || '').trim().toLowerCase();
+      if (uEmail && uEmail.includes('@')) return uEmail;
+    } catch { /* ignore */ }
+  }
+
+  const fallback = (firstReg?.email || firstReg?.poc_contact || '').trim().toLowerCase();
+  return fallback.includes('@') ? fallback : '';
 }
 
 export async function verifyAndApproveCampRegistrationAction(
@@ -969,7 +999,7 @@ export async function rejectCampBatchAction(
 
     const firstReg = res.rows[0];
     const campId = firstReg.camp_id;
-    const pocEmail = (firstReg?.email || firstReg?.poc_contact || '').trim().toLowerCase();
+    const pocEmail = await resolveBatchSubmitterEmail(firstReg);
     if (pocEmail && pocEmail.includes('@')) {
       query('SELECT title FROM camps WHERE id = $1', [campId])
         .then(cRes => {
@@ -1049,7 +1079,7 @@ export async function requestCorrectionCampBatchAction(
 
     const firstReg = res.rows[0];
     const campId = firstReg.camp_id;
-    const pocEmail = (firstReg?.email || firstReg?.poc_contact || '').trim().toLowerCase();
+    const pocEmail = await resolveBatchSubmitterEmail(firstReg);
     if (pocEmail && pocEmail.includes('@')) {
       query('SELECT title FROM camps WHERE id = $1', [campId])
         .then(cRes => {

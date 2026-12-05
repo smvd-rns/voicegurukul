@@ -12,7 +12,9 @@ async function ensureCorrectionCols() {
         ADD COLUMN IF NOT EXISTS correction_requested BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS correction_reason TEXT,
         ADD COLUMN IF NOT EXISTS correction_requested_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS correction_requested_by TEXT
+        ADD COLUMN IF NOT EXISTS correction_requested_by TEXT,
+        ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT,
+        ADD COLUMN IF NOT EXISTS submitted_by_email TEXT
     `);
   } catch (e) {
     console.warn('[resubmit-correction] schema check warning:', e);
@@ -52,14 +54,15 @@ export async function GET(req: NextRequest) {
          AND r.payment_status = 'processing'
          AND COALESCE(r.is_cancelled, false) = false
          AND (
-           ($1 <> '' AND LOWER(TRIM(r.email)) = $1)
+           r.submitted_by_user_id = $3
+           OR ($1 <> '' AND (LOWER(TRIM(COALESCE(r.submitted_by_email, ''))) = $1 OR LOWER(TRIM(r.email)) = $1))
            OR ($2 <> '' AND (
              RIGHT(REGEXP_REPLACE(COALESCE(r.poc_contact, ''), '[^0-9]', '', 'g'), 10) = $2
              OR RIGHT(REGEXP_REPLACE(COALESCE(r.whatsapp, ''), '[^0-9]', '', 'g'), 10) = $2
            ))
          )
        ORDER BY r.correction_requested_at DESC NULLS LAST, r.created_at DESC`,
-      [userEmail, userPhone]
+      [userEmail, userPhone, authUser.id]
     );
 
     const batchMap = new Map<string, any>();
@@ -148,12 +151,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Pending registration batch not found.' }, { status: 404 });
     }
 
-    // Verify ownership by email or phone
+    // Verify ownership by submitter ID, submitter email, email, or phone
     const isOwner = existingRes.rows.some((r: any) => {
+      if (r.submitted_by_user_id && String(r.submitted_by_user_id) === String(authUser.id)) return true;
+      const rSubEmail = (r.submitted_by_email || '').trim().toLowerCase();
       const rEmail = (r.email || '').trim().toLowerCase();
       const rPoc = (r.poc_contact || '').replace(/\D/g, '').slice(-10);
       const rWa = (r.whatsapp || '').replace(/\D/g, '').slice(-10);
-      return (userEmail && rEmail === userEmail) || (userPhone && (rPoc === userPhone || rWa === userPhone));
+      return (userEmail && (rSubEmail === userEmail || rEmail === userEmail)) || (userPhone && (rPoc === userPhone || rWa === userPhone));
     });
 
     if (!isOwner) {
