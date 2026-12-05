@@ -23,6 +23,7 @@ import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRefundRequest }
 import { calculateDynamicCampCost, CalculatedCostResult } from '@/lib/camp-cost';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { toast } from 'react-hot-toast';
+import CampCorrectionBanner from '@/components/camps/CampCorrectionBanner';
 import CampShareModal from '@/components/camps/CampShareModal';
 import CenterCampRegistrationsView from '@/components/dashboard/CenterCampRegistrationsView';
 import {
@@ -912,6 +913,28 @@ function CampDashboardContent() {
   const checkAndLoadPoc = async (camp: Camp, centerCandidate?: string) => {
     if (!camp?.require_poc) {
       setPocConfirmed(true);
+      return;
+    }
+
+    const userIsManager = isCampManagerialUser(userData?.role, camp?.payment_config?.allowed_managerial_roles);
+
+    // Smart Individual vs Bulk distinction:
+    // Non-managerial users register individually, so their own name & phone act as their POC
+    // without fetching/showing/overwriting a shared center POC or blocking them.
+    if (!userIsManager) {
+      const selfName = (userData?.name || '').trim();
+      const selfPhone = (userData?.phone || '').replace(/[^0-9]/g, '').slice(-10);
+      setPocDetails({
+        pocName: selfName || camp.default_poc_name || '',
+        pocContact: selfPhone || camp.default_poc_contact || '',
+      });
+      if (selfName && selfPhone.length >= 10) {
+        setPocConfirmed(true);
+        setPocEditing(false);
+      } else {
+        setPocConfirmed(false);
+        setPocEditing(true);
+      }
       return;
     }
 
@@ -3064,6 +3087,7 @@ function CampDashboardContent() {
       <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="lazyOnload" />
 
       <div className="max-w-7xl mx-auto space-y-3 sm:space-y-4 pb-20 sm:pb-10">
+        <CampCorrectionBanner />
         {/* Header Greeting Banner - Compact Devotional Purple Theme */}
         <div className="bg-gradient-to-r from-purple-800 via-indigo-900 to-purple-950 rounded-xl sm:rounded-2xl text-white shadow-lg relative overflow-hidden transition-all p-3 sm:p-4 md:p-4.5 border border-purple-500/30">
           <div className="absolute -right-8 -bottom-8 w-48 h-48 bg-purple-400/15 rounded-full blur-3xl pointer-events-none" />

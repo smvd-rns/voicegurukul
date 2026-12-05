@@ -34,7 +34,8 @@ import {
   getCampUserAccessAction,
   superAdminUpdateCampRegistrationAction,
   verifyAndApproveCampBatchAction,
-  rejectCampBatchAction
+  rejectCampBatchAction,
+  requestCorrectionCampBatchAction
 } from '../../actions';
 
 function formatDisplayDate(val: any): string {
@@ -139,6 +140,7 @@ export default function CampRegistrationsAdminPage() {
   const [copiedAllPocs, setCopiedAllPocs] = useState(false);
   const [copiedPocId, setCopiedPocId] = useState<string | null>(null);
   const [pocSearchTerm, setPocSearchTerm] = useState('');
+  const [pocSubTab, setPocSubTab] = useState<'bulk' | 'individual'>('bulk');
 
   // IDT & ITT Batch Management State
   const [verifyingBatch, setVerifyingBatch] = useState<any | null>(null);
@@ -151,6 +153,10 @@ export default function CampRegistrationsAdminPage() {
   const [rejectingBatch, setRejectingBatch] = useState<any | null>(null);
   const [batchRejectReason, setBatchRejectReason] = useState('');
   const [isRejectingBatch, setIsRejectingBatch] = useState(false);
+
+  const [correctingBatch, setCorrectingBatch] = useState<any | null>(null);
+  const [batchCorrectionReason, setBatchCorrectionReason] = useState('');
+  const [isSendingBatchCorrection, setIsSendingBatchCorrection] = useState(false);
 
   const [inspectingBatch, setInspectingBatch] = useState<any | null>(null);
   const [batchSearchTerm, setBatchSearchTerm] = useState('');
@@ -223,7 +229,7 @@ export default function CampRegistrationsAdminPage() {
           const pad = (n: number) => String(n).padStart(2, '0');
           formattedCreatedAt = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
         }
-      } catch (e) {}
+      } catch (e) { }
     }
 
     setEditFormData({
@@ -541,7 +547,7 @@ export default function CampRegistrationsAdminPage() {
   // Open Verification Modal
   const handleOpenVerifyModal = (reg: CampRegistration) => {
     setVerifyingReg(reg);
-    const defaultTxn = reg.transaction_ref || reg.payment_id || (reg.payment_method === 'IDT' ? `IDT-${(reg.deduction_source || 'DEPT').toUpperCase().replace(/[^A-Z0-9]/g, '')}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}` : '');
+    const defaultTxn = reg.transaction_ref || reg.payment_id || '';
     setVerifyTxnId(defaultTxn);
     setVerifyDate(reg.transaction_date || new Date().toISOString().split('T')[0]);
     setVerifyRemarks(reg.payment_method === 'IDT' ? `IDT approved from ${reg.deduction_source || 'Dept'}` : '');
@@ -877,7 +883,7 @@ export default function CampRegistrationsAdminPage() {
       ? req.cancelled_registrations.map((cr: any) => cr.reg_id).filter(Boolean)
       : [];
 
-    const matchedReg = registrations.find(r => 
+    const matchedReg = registrations.find(r =>
       (req.registration_id && r.id === req.registration_id) ||
       (r.cancellation_id && r.cancellation_id === req.id) ||
       (cancelledRegIds.length > 0 && r.id && cancelledRegIds.includes(r.id)) ||
@@ -942,7 +948,7 @@ export default function CampRegistrationsAdminPage() {
       const matchUpi = (r.upi_id || '').toLowerCase().includes(q);
       const matchBank = (r.account_number || '').includes(q);
       const matchAttendees = Array.isArray(r.cancelled_registrations) && r.cancelled_registrations.some((cr: any) => (cr.participant_name || '').toLowerCase().includes(q));
-      
+
       const origPay = getRefundOriginalPayment(r);
       const matchMethod = (origPay.rawMethod || '').toLowerCase().includes(q);
       const matchDeduction = (origPay.deductionSource || '').toLowerCase().includes(q);
@@ -957,9 +963,9 @@ export default function CampRegistrationsAdminPage() {
     return true;
   });
 
-  // Center POC Directory: Aggregated list of all center coordinators for this camp
-  const allCampPocsCombined = useMemo(() => {
-    const map = new Map<string, {
+  // Center POC Directory: Split cleanly into (1) Center / Bulk Coordinators and (2) Individual Self-Registrations
+  const { allCampPocsCombined, individualPocs } = useMemo(() => {
+    const centerMap = new Map<string, {
       id: string;
       centerName: string;
       pocName: string;
@@ -968,12 +974,14 @@ export default function CampRegistrationsAdminPage() {
       updatedAt?: string;
     }>();
 
-    // 1. Add records from camp_center_pocs table
+    // 1. Add official records from camp_center_pocs table
+    const officialCenterKeys = new Set<string>();
     campPocs.forEach((cp: any) => {
       const name = (cp.center_name || '').trim();
       const key = name.toLowerCase();
       if (key) {
-        map.set(key, {
+        officialCenterKeys.add(key);
+        centerMap.set(key, {
           id: cp.id || key,
           centerName: name,
           pocName: cp.poc_name || 'Coordinator',
@@ -984,35 +992,79 @@ export default function CampRegistrationsAdminPage() {
       }
     });
 
-    // 2. Count attendees and fill any missing center POC from registrations
+    // Count active attendees per group_id to distinguish bulk vs single-person registrations
+    const groupCountMap = new Map<string, number>();
     registrations.forEach((r) => {
       if (r.is_cancelled) return;
-      const center = (r.voice_name || r.parent_temple || 'Central VOICE').trim();
-      const key = center.toLowerCase();
-      if (!map.has(key)) {
-        map.set(key, {
-          id: key,
-          centerName: center,
-          pocName: r.poc_name || 'Coordinator',
-          pocPhone: r.poc_contact || '',
-          attendeesCount: 0,
-          updatedAt: r.created_at,
-        });
-      }
-      const item = map.get(key)!;
-      item.attendeesCount += 1;
-      if (!item.pocPhone && r.poc_contact) {
-        item.pocPhone = r.poc_contact;
-      }
-      if ((!item.pocName || item.pocName === 'Coordinator') && r.poc_name) {
-        item.pocName = r.poc_name;
+      if (r.group_id) {
+        groupCountMap.set(r.group_id, (groupCountMap.get(r.group_id) || 0) + 1);
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => b.attendeesCount - a.attendeesCount);
+    const individuals: {
+      id: string;
+      centerName: string;
+      pocName: string;
+      pocPhone: string;
+      paymentStatus: string;
+      updatedAt?: string;
+    }[] = [];
+
+    // 2. Route each active registration to Center/Bulk POC vs Individual Self-POC
+    registrations.forEach((r) => {
+      if (r.is_cancelled) return;
+      const center = (r.voice_name || r.parent_temple || 'Individual').trim();
+      const key = center.toLowerCase();
+      const groupSize = r.group_id ? (groupCountMap.get(r.group_id) || 1) : 1;
+      const pm = (r.payment_method || '').toUpperCase();
+      const isTransferOrBulk = groupSize > 1 || pm === 'IDT' || pm === 'INTER_TEMPLE_TRANSFER' || pm === 'ITT';
+
+      const participantNameNorm = (r.participant_name || '').trim().toLowerCase();
+      const pocNameNorm = (r.poc_name || '').trim().toLowerCase();
+      const isSelfPoc = !pocNameNorm || !participantNameNorm || pocNameNorm === participantNameNorm;
+
+      // Bulk / Managerial transfer OR center has an official POC and booking isn't a self-POC individual
+      if (isTransferOrBulk || (officialCenterKeys.has(key) && !isSelfPoc)) {
+        const bulkCenter = (r.voice_name || r.parent_temple || 'Central VOICE').trim();
+        const bulkKey = bulkCenter.toLowerCase();
+        if (!centerMap.has(bulkKey)) {
+          centerMap.set(bulkKey, {
+            id: bulkKey,
+            centerName: bulkCenter,
+            pocName: r.poc_name || 'Coordinator',
+            pocPhone: r.poc_contact || '',
+            attendeesCount: 0,
+            updatedAt: r.created_at,
+          });
+        }
+        const item = centerMap.get(bulkKey)!;
+        item.attendeesCount += 1;
+        if (!item.pocPhone && r.poc_contact) {
+          item.pocPhone = r.poc_contact;
+        }
+        if ((!item.pocName || item.pocName === 'Coordinator') && r.poc_name) {
+          item.pocName = r.poc_name;
+        }
+      } else {
+        // Individual self-registration: their own name & phone are their POC
+        individuals.push({
+          id: r.id || `${r.participant_name || 'ind'}_${individuals.length}`,
+          centerName: center,
+          pocName: r.poc_name || r.participant_name || 'Devotee',
+          pocPhone: r.poc_contact || r.whatsapp || '',
+          paymentStatus: r.payment_status || 'completed',
+          updatedAt: r.created_at,
+        });
+      }
+    });
+
+    return {
+      allCampPocsCombined: Array.from(centerMap.values()).sort((a, b) => b.attendeesCount - a.attendeesCount),
+      individualPocs: individuals.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()),
+    };
   }, [campPocs, registrations]);
 
-  // Filtered Center POC Directory based on search
+  // Filtered Center POC Directory & Individual Self-POCs based on search
   const filteredCampPocs = useMemo(() => {
     if (!pocSearchTerm.trim()) return allCampPocsCombined;
     const q = pocSearchTerm.trim().toLowerCase();
@@ -1024,20 +1076,45 @@ export default function CampRegistrationsAdminPage() {
     );
   }, [allCampPocsCombined, pocSearchTerm]);
 
+  const filteredIndividualPocs = useMemo(() => {
+    if (!pocSearchTerm.trim()) return individualPocs;
+    const q = pocSearchTerm.trim().toLowerCase();
+    return individualPocs.filter(
+      (p) =>
+        p.centerName.toLowerCase().includes(q) ||
+        p.pocName.toLowerCase().includes(q) ||
+        p.pocPhone.toLowerCase().includes(q)
+    );
+  }, [individualPocs, pocSearchTerm]);
+
   // 1-Click Copy entire POC Directory formatted for WhatsApp/Email sharing
   const handleCopyAllPocs = () => {
-    if (allCampPocsCombined.length === 0) return;
+    if (allCampPocsCombined.length === 0 && individualPocs.length === 0) return;
     const campTitle = camp?.title || 'Camp Retreat';
     const lines = [
-      `🏕️ *${campTitle.toUpperCase()} - CENTER POC DIRECTORY*`,
+      `🏕️ *${campTitle.toUpperCase()} - POC DIRECTORY*`,
       `📅 Date: ${new Date().toLocaleDateString('en-IN')}`,
-      `👥 Total Centers: ${allCampPocsCombined.length} | Active Attendees: ${activeDevoteesCount}`,
+      `👥 Center/Bulk POCs: ${allCampPocsCombined.length} | Individual Self-POCs: ${individualPocs.length} | Active Attendees: ${activeDevoteesCount}`,
       `━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-      ...allCampPocsCombined.map((p, idx) =>
-        `${idx + 1}. *${p.centerName}* (${p.attendeesCount} Devotee${p.attendeesCount !== 1 ? 's' : ''})\n   👤 *POC:* ${p.pocName}\n   📞 *Phone:* ${p.pocPhone || 'Not provided'}`
-      ),
+      ...(allCampPocsCombined.length > 0
+        ? [
+          `*CENTER / BULK COORDINATORS*`,
+          ...allCampPocsCombined.map((p, idx) =>
+            `${idx + 1}. *${p.centerName}* (${p.attendeesCount} Devotee${p.attendeesCount !== 1 ? 's' : ''})\n   👤 *POC:* ${p.pocName}\n   📞 *Phone:* ${p.pocPhone || 'Not provided'}`
+          ),
+        ]
+        : []),
+      ...(individualPocs.length > 0
+        ? [
+          ``,
+          `*INDIVIDUAL REGISTRATIONS (SELF-POC)*`,
+          ...individualPocs.map((p, idx) =>
+            `${idx + 1}. *${p.pocName}* (${p.centerName}) — 📞 ${p.pocPhone || 'Not provided'}`
+          ),
+        ]
+        : []),
       `━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-      `Hare Krishna! Please reach out to your respective center coordinator for camp travel and sadhana schedule.`
+      `Hare Krishna! Please reach out to your respective coordinator or devotee for camp travel and sadhana schedule.`
     ];
     navigator.clipboard.writeText(lines.join('\n'));
     setCopiedAllPocs(true);
@@ -1047,12 +1124,21 @@ export default function CampRegistrationsAdminPage() {
   const getWhatsAppPocsShareLink = () => {
     const campTitle = camp?.title || 'Camp Retreat';
     const lines = [
-      `🏕️ *${campTitle.toUpperCase()} - CENTER POC DIRECTORY*`,
-      `👥 Total Centers: ${allCampPocsCombined.length} | Attendees: ${activeDevoteesCount}`,
+      `🏕️ *${campTitle.toUpperCase()} - POC DIRECTORY*`,
+      `👥 Centers: ${allCampPocsCombined.length} | Individuals: ${individualPocs.length} | Attendees: ${activeDevoteesCount}`,
       `━━━━━━━━━━━━━━━━━━━━━━━━━━`,
       ...allCampPocsCombined.map((p, idx) =>
         `${idx + 1}. *${p.centerName}* (${p.attendeesCount})\n   👤 POC: ${p.pocName} • 📞 ${p.pocPhone || 'No contact'}`
       ),
+      ...(individualPocs.length > 0
+        ? [
+          ``,
+          `*INDIVIDUALS (${individualPocs.length}):*`,
+          ...individualPocs.slice(0, 30).map((p, idx) =>
+            `${idx + 1}. ${p.pocName} (${p.centerName}) • 📞 ${p.pocPhone || 'No contact'}`
+          ),
+        ]
+        : []),
       `━━━━━━━━━━━━━━━━━━━━━━━━━━`
     ];
     return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
@@ -1074,12 +1160,12 @@ export default function CampRegistrationsAdminPage() {
       const batchKey: string = (r.group_id && r.group_id.trim())
         ? r.group_id.trim()
         : (isRazorpay && r.payment_id && r.payment_id.trim())
-        ? r.payment_id.trim()
-        : (isRazorpay && r.order_id && r.order_id.trim())
-        ? r.order_id.trim()
-        : (r.transaction_ref && r.transaction_ref.trim())
-        ? `${r.payment_method}_${r.transaction_ref.trim()}`
-        : (r.id || `reg_${Math.random().toString(36).substring(2, 9)}`);
+          ? r.payment_id.trim()
+          : (isRazorpay && r.order_id && r.order_id.trim())
+            ? r.order_id.trim()
+            : (r.transaction_ref && r.transaction_ref.trim())
+              ? `${r.payment_method}_${r.transaction_ref.trim()}`
+              : (r.id || `reg_${Math.random().toString(36).substring(2, 9)}`);
 
       if (!map.has(batchKey)) {
         map.set(batchKey, {
@@ -1088,12 +1174,12 @@ export default function CampRegistrationsAdminPage() {
           paymentMethod: isRazorpay
             ? 'RAZORPAY'
             : isItt
-            ? 'INTER_TEMPLE_TRANSFER'
-            : isIdt
-            ? 'IDT'
-            : isDiscountOrFree
-            ? 'COUPON'
-            : (r.payment_method || 'OTHER'),
+              ? 'INTER_TEMPLE_TRANSFER'
+              : isIdt
+                ? 'IDT'
+                : isDiscountOrFree
+                  ? 'COUPON'
+                  : (r.payment_method || 'OTHER'),
           isRazorpay,
           isItt,
           isIdt,
@@ -1130,6 +1216,8 @@ export default function CampRegistrationsAdminPage() {
           verifiedAt: r.verified_at,
           verifiedBy: r.verified_by,
           rejectionReason: r.cancellation_reason,
+          correctionRequested: Boolean((r as any).correction_requested),
+          correctionReason: (r as any).correction_reason || '',
           refundAmount: 0,
           refundStatus: null as 'refunded' | 'pending' | 'rejected' | null,
         });
@@ -1189,6 +1277,10 @@ export default function CampRegistrationsAdminPage() {
       if (!batch.couponCode && r.coupon_code) batch.couponCode = r.coupon_code;
       if (!batch.transactionDate && (r.transaction_date || r.payment_date)) batch.transactionDate = r.transaction_date || r.payment_date;
       if (r.payment_status === 'processing' && !isRazorpay) batch.status = 'processing';
+      if ((r as any).correction_requested) {
+        batch.correctionRequested = true;
+        if ((r as any).correction_reason) batch.correctionReason = (r as any).correction_reason;
+      }
       if (r.cancellation_reason && !batch.rejectionReason) batch.rejectionReason = r.cancellation_reason;
     });
 
@@ -1305,8 +1397,8 @@ export default function CampRegistrationsAdminPage() {
 
   // Is any filter currently active on Transactions & Batches?
   const isBatchFilterActive = Boolean(
-    batchMethodFilter !== 'all' || 
-    batchStatusFilter !== 'all' || 
+    batchMethodFilter !== 'all' ||
+    batchStatusFilter !== 'all' ||
     batchSearchTerm.trim().length > 0
   );
 
@@ -1404,7 +1496,7 @@ export default function CampRegistrationsAdminPage() {
       }
     }
     setVerifyingBatch(batch);
-    setBatchVerifyTxnId(batch.transactionRef || (batch.isIdt ? `IDT-${batch.deductionSource || batch.centerName}` : ''));
+    setBatchVerifyTxnId(batch.transactionRef || '');
     setBatchVerifyDate(new Date().toISOString().split('T')[0]);
     setBatchVerifyRemarks('');
     setBatchVerifyError(null);
@@ -1491,6 +1583,8 @@ export default function CampRegistrationsAdminPage() {
               return {
                 ...r,
                 payment_status: 'rejected',
+                is_cancelled: true,
+                correction_requested: false,
                 cancellation_reason: batchRejectReason.trim(),
               };
             }
@@ -1499,14 +1593,59 @@ export default function CampRegistrationsAdminPage() {
         );
         const count = rejectingBatch.attendeesCount;
         setRejectingBatch(null);
-        toast.success(`Batch rejected for ${count} devotee(s).`);
+        toast.success(`Batch cancelled for ${count} devotee(s) and notification email sent.`);
       } else {
-        toast.error(res.error || 'Failed to reject batch');
+        toast.error(res.error || 'Failed to cancel batch');
       }
     } catch (err: any) {
       toast.error(err.message || 'Error occurred');
     } finally {
       setIsRejectingBatch(false);
+    }
+  };
+
+  const handleOpenBatchCorrectionModal = (batch: any) => {
+    setCorrectingBatch(batch);
+    setBatchCorrectionReason('');
+  };
+
+  const handleSendBatchCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctingBatch) return;
+    if (!batchCorrectionReason.trim()) {
+      toast.error('Please enter the correction reason / note for the user.');
+      return;
+    }
+
+    setIsSendingBatchCorrection(true);
+    try {
+      const res = await requestCorrectionCampBatchAction(correctingBatch.batchId, batchCorrectionReason.trim());
+      if (res.success) {
+        setRegistrations(prev =>
+          prev.map(r => {
+            const matches = (r.group_id && r.group_id === correctingBatch.batchId) ||
+              r.id === correctingBatch.batchId ||
+              correctingBatch.attendees.some((a: any) => a.id === r.id);
+            if (matches) {
+              return {
+                ...r,
+                correction_requested: true,
+                correction_reason: batchCorrectionReason.trim(),
+              } as any;
+            }
+            return r;
+          })
+        );
+        const count = correctingBatch.attendeesCount;
+        setCorrectingBatch(null);
+        toast.success(`Sent for correction (${count} devotee(s) kept pending) and email sent.`);
+      } else {
+        toast.error(res.error || 'Failed to send batch for correction');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Error sending batch for correction');
+    } finally {
+      setIsSendingBatchCorrection(false);
     }
   };
 
@@ -1586,7 +1725,7 @@ export default function CampRegistrationsAdminPage() {
   return (
     <div className="min-h-screen bg-[#fafcff] p-3 sm:p-6 lg:p-8 text-slate-800">
       <div className="max-w-7xl mx-auto space-y-3.5 sm:space-y-6">
-        
+
         {/* Header: Compact on Mobile */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 sm:pb-4 border-b border-slate-200/80">
           <div>
@@ -1599,11 +1738,10 @@ export default function CampRegistrationsAdminPage() {
             </Link>
             <h1 className="text-base sm:text-xl md:text-2xl font-black text-slate-900 tracking-tight flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span>{camp?.title || 'Camp Attendees'}</span>
-              <span className={`text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                camp?.status === 'active'
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-slate-200 text-slate-700'
-              }`}>
+              <span className={`text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${camp?.status === 'active'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-slate-200 text-slate-700'
+                }`}>
                 {camp?.status || 'Active'}
               </span>
             </h1>
@@ -1649,11 +1787,10 @@ export default function CampRegistrationsAdminPage() {
             <button
               type="button"
               onClick={() => setActiveView('registrations')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'registrations'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'registrations'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <Users className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
               <span className="sm:hidden">Ledger ({registrations.length})</span>
@@ -1674,11 +1811,10 @@ export default function CampRegistrationsAdminPage() {
             <button
               type="button"
               onClick={() => setActiveView('batches')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'batches'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'batches'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
               <span className="sm:hidden">Transactions ({transferBatches.length})</span>
@@ -1695,11 +1831,10 @@ export default function CampRegistrationsAdminPage() {
             <button
               type="button"
               onClick={() => setActiveView('financial_audit')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'financial_audit'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'financial_audit'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <DollarSign className="w-3.5 h-3.5 shrink-0" />
               <span className="sm:hidden">Financial Audit</span>
@@ -1711,11 +1846,10 @@ export default function CampRegistrationsAdminPage() {
             <button
               type="button"
               onClick={() => setActiveView('refunds')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer relative whitespace-nowrap shrink-0 ${
-                activeView === 'refunds'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer relative whitespace-nowrap shrink-0 ${activeView === 'refunds'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <Undo2 className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
               <span className="sm:hidden">Refunds ({refundRequests.length})</span>
@@ -1732,11 +1866,10 @@ export default function CampRegistrationsAdminPage() {
             <button
               type="button"
               onClick={() => setActiveView('prasadam')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'prasadam'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'prasadam'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
             >
               <Utensils className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
               <span className="sm:hidden">Prasadam</span>
@@ -1747,11 +1880,10 @@ export default function CampRegistrationsAdminPage() {
           <button
             type="button"
             onClick={() => setActiveView('accommodation')}
-            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              activeView === 'accommodation'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
+            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'accommodation'
+              ? 'bg-amber-600 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
           >
             <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span className="sm:hidden">Stay</span>
@@ -1766,15 +1898,14 @@ export default function CampRegistrationsAdminPage() {
           <button
             type="button"
             onClick={() => setActiveView('pocs')}
-            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              activeView === 'pocs'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
+            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1 sm:py-2.5 rounded-full text-[10.5px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'pocs'
+              ? 'bg-amber-600 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
           >
             <UserCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="sm:hidden">POC Directory ({allCampPocsCombined.length})</span>
-            <span className="hidden sm:inline">Center POC Directory ({allCampPocsCombined.length})</span>
+            <span className="sm:hidden">POC Directory ({allCampPocsCombined.length + individualPocs.length})</span>
+            <span className="hidden sm:inline">Center POC Directory ({allCampPocsCombined.length + individualPocs.length})</span>
           </button>
         </div>
 
@@ -1810,9 +1941,8 @@ export default function CampRegistrationsAdminPage() {
                   <span className="text-[8px] sm:text-[9.5px] text-slate-400 block truncate mt-0.5">Temple Transfer Entries</span>
                 </div>
 
-                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${
-                  processingCount > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200/80'
-                }`}>
+                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${processingCount > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200/80'
+                  }`}>
                   <span className="text-[9px] sm:text-[10px] font-bold text-amber-800 uppercase tracking-wider flex items-center justify-between">
                     <span>Pending Verify</span>
                     {processingCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />}
@@ -1866,9 +1996,8 @@ export default function CampRegistrationsAdminPage() {
                 </div>
 
                 {/* 4. Total Cash Refunded Disbursed */}
-                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${
-                  displayAttendeeRefundAmount > 0 ? 'bg-purple-50/70 border-purple-200' : 'bg-white border-slate-200/80'
-                }`}>
+                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${displayAttendeeRefundAmount > 0 ? 'bg-purple-50/70 border-purple-200' : 'bg-white border-slate-200/80'
+                  }`}>
                   <span className="text-[9px] sm:text-[10px] font-bold text-purple-800 uppercase tracking-wider block">Total Refunded</span>
                   <span className="text-sm sm:text-base lg:text-lg font-black text-purple-700 mt-0.5 block truncate">
                     ₹{displayAttendeeRefundAmount.toLocaleString('en-IN')}
@@ -1890,9 +2019,8 @@ export default function CampRegistrationsAdminPage() {
                 </div>
 
                 {/* 6. Pending Verification */}
-                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${
-                  processingCount > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200/80'
-                }`}>
+                <div className={`p-2 sm:p-2.5 lg:p-3 rounded-xl border shadow-2xs ${processingCount > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200/80'
+                  }`}>
                   <span className="text-[9px] sm:text-[10px] font-bold text-amber-800 uppercase tracking-wider flex items-center justify-between">
                     <span>Pending Verify</span>
                     {processingCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />}
@@ -1907,2680 +2035,2632 @@ export default function CampRegistrationsAdminPage() {
               </div>
             )}
 
-        {/* Filters & Search Bar: Sleek & Compact */}
-        <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col md:flex-row gap-2 items-stretch md:items-center justify-between">
-          <form onSubmit={handleSearchSubmit} className="relative flex-1 w-full">
-            <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search devotee name, phone, email, counselor, temple..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 outline-none transition-all placeholder:text-slate-400 shadow-2xs hover:border-amber-400"
-            />
-          </form>
+            {/* Filters & Search Bar: Sleek & Compact */}
+            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col md:flex-row gap-2 items-stretch md:items-center justify-between">
+              <form onSubmit={handleSearchSubmit} className="relative flex-1 w-full">
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search devotee name, phone, email, counselor, temple..."
+                  className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 outline-none transition-all placeholder:text-slate-400 shadow-2xs hover:border-amber-400"
+                />
+              </form>
 
-          <div className="grid grid-cols-2 md:flex md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2 w-full md:w-auto">
-            {/* Attendance Status Filter (Coming for Camp vs Cancelled) */}
-            <select
-              value={attendanceFilter}
-              onChange={(e) => setAttendanceFilter(e.target.value as any)}
-              className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
-            >
-              <option value="all">All ({attendanceBaseRegistrations.length})</option>
-              <option value="coming">🟢 Coming ({comingCount})</option>
-              <option value="cancelled">🔴 Cancelled ({cancelledCount})</option>
-            </select>
+              <div className="grid grid-cols-2 md:flex md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2 w-full md:w-auto">
+                {/* Attendance Status Filter (Coming for Camp vs Cancelled) */}
+                <select
+                  value={attendanceFilter}
+                  onChange={(e) => setAttendanceFilter(e.target.value as any)}
+                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All ({attendanceBaseRegistrations.length})</option>
+                  <option value="coming">🟢 Coming ({comingCount})</option>
+                  <option value="cancelled">🔴 Cancelled ({cancelledCount})</option>
+                </select>
 
-            <select
-              value={selectedTrack}
-              onChange={(e) => setSelectedTrack(e.target.value)}
-              className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
-            >
-              <option value="all">All Tracks ({registrations.length})</option>
-              {camp?.tracks?.map((t) => (
-                <option key={t} value={t}>{t} ({trackCounts[t] || 0})</option>
-              ))}
-            </select>
+                <select
+                  value={selectedTrack}
+                  onChange={(e) => setSelectedTrack(e.target.value)}
+                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All Tracks ({registrations.length})</option>
+                  {camp?.tracks?.map((t) => (
+                    <option key={t} value={t}>{t} ({trackCounts[t] || 0})</option>
+                  ))}
+                </select>
 
-            <select
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
-              className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
-            >
-              <option value="all">All Roles ({roleBaseRegistrations.length})</option>
-              {allDistinctRoles.map((role: string) => (
-                <option key={role} value={role}>
-                  {role} ({roleCounts[role] || 0})
-                </option>
-              ))}
-            </select>
+                <select
+                  value={selectedRole}
+                  onChange={(e) => setSelectedRole(e.target.value)}
+                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All Roles ({roleBaseRegistrations.length})</option>
+                  {allDistinctRoles.map((role: string) => (
+                    <option key={role} value={role}>
+                      {role} ({roleCounts[role] || 0})
+                    </option>
+                  ))}
+                </select>
 
-            <select
-              value={selectedPayment}
-              onChange={(e) => setSelectedPayment(e.target.value)}
-              className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
-            >
-              <option value="all">All Payment &amp; Status</option>
-              {waitingListCount > 0 && (
-                <option value="WAITING_LIST">⏳ Waiting List ({waitingListCount})</option>
-              )}
-              <option value="PROCESSING">⏳ Pending ({processingCount})</option>
-              <option value="REFUNDED">💸 Refunded ({cancelledDevoteesCount})</option>
-              <option value="INTER_TEMPLE_TRANSFER">🏛️ ISKCON to ISKCON Transfer</option>
-              <option value="RAZORPAY">Razorpay / UPI</option>
-              <option value="IDT">IDT Transfer (NVCC)</option>
-              <option value="COUPON">Promo / Coupon</option>
-              <option value="ROLE_WAIVER">Role Waiver</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Table View: Clean, Uniform Row Heights */}
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-16 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs">
-            <Loader2 className="w-7 h-7 text-amber-600 animate-spin mb-2" />
-            <p className="text-xs text-slate-500 font-medium">Loading attendee records...</p>
-          </div>
-        ) : filteredRegistrations.length === 0 ? (
-          <div className="text-center py-12 sm:py-16 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs">
-            <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-            <h3 className="text-sm sm:text-base font-bold text-slate-800">No Registrations Found</h3>
-            <p className="text-[11px] sm:text-xs text-slate-500 mt-1">
-              {searchTerm || selectedTrack !== 'all' || selectedRole !== 'all' || selectedPayment !== 'all'
-                ? 'Try adjusting your search criteria or filters.'
-                : 'No attendees have registered for this camp yet.'}
-            </p>
-          </div>
-        ) : (
-          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                  <tr>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-[10px] sm:text-[11px] uppercase tracking-wider">Participant</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Contact</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Temple &amp; VOICE</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Counselor</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Camp Track</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Itinerary</th>
-                    <th className="py-2 px-1.5 sm:py-2.5 sm:px-2 text-[10px] sm:text-[11px] uppercase tracking-wider text-center">Acc.</th>
-                    <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider whitespace-nowrap">Payment</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-[10px] sm:text-[11px] uppercase tracking-wider text-right whitespace-nowrap">Fee &amp; Status (₹)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paginatedRegistrations.map((reg) => {
-                    const { grossCost, discount, paidAmount, netReceived, isFreeMethod, isProcessing, pendingAmount } = getRegFinancials(reg);
-                    const isItt = reg.payment_method === 'INTER_TEMPLE_TRANSFER' || reg.payment_method === 'ITT';
-                    const couponLabel = reg.coupon_code || (reg.deduction_source && reg.deduction_source.includes('Coupon:') ? reg.deduction_source.replace('Coupon:', '').trim() : '');
-                    const regRefundInfo = getRegRefundInfo(reg.id);
-                    const isRefunded = reg.is_cancelled && regRefundInfo.status === 'refunded';
-                    const isRefundPending = reg.is_cancelled && regRefundInfo.status === 'pending';
-                    const isCancelledNoRefund = reg.is_cancelled && (!regRefundInfo.status || regRefundInfo.status === 'rejected');
-                    const isTransferRejected = reg.payment_status === 'rejected';
-
-                    const isIdtReg = (reg.payment_method || '').toUpperCase() === 'IDT';
-                    const isDiscountOrFreeReg = Boolean(discount > 0 || isFreeMethod || reg.coupon_code);
-
-                    const rowHighlightClass = isRefunded
-                      ? 'bg-purple-100/80 hover:bg-purple-200/90 border-l-[6px] border-l-purple-600 text-slate-900'
-                      : isRefundPending
-                      ? 'bg-rose-100/80 hover:bg-rose-200/90 border-l-[6px] border-l-rose-600 text-slate-900'
-                      : isTransferRejected
-                      ? 'bg-rose-100/80 hover:bg-rose-200/90 border-l-[6px] border-l-rose-600 text-slate-900'
-                      : isCancelledNoRefund
-                      ? 'bg-rose-100/70 hover:bg-rose-200/80 border-l-[6px] border-l-rose-500 text-slate-900'
-                      : isProcessing
-                      ? 'bg-yellow-100/90 hover:bg-yellow-200 border-l-[6px] border-l-yellow-500 text-slate-900'
-                      : isDiscountOrFreeReg
-                      ? 'bg-orange-100/80 hover:bg-orange-200 border-l-[6px] border-l-orange-500 text-slate-900'
-                      : isItt
-                      ? 'bg-teal-100/75 hover:bg-teal-200 border-l-[6px] border-l-teal-600 text-slate-900'
-                      : isIdtReg
-                      ? 'bg-sky-100/75 hover:bg-sky-200 border-l-[6px] border-l-sky-600 text-slate-900'
-                      : 'bg-emerald-100/75 hover:bg-emerald-200 border-l-[6px] border-l-emerald-600 text-slate-900';
-
-                    return (
-                      <tr key={reg.id} className={`${rowHighlightClass} transition-colors`}>
-                        {/* Participant */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                          <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                            <span>{reg.participant_name}</span>
-                            <button
-                              type="button"
-                              onClick={() => setViewPassReg({
-                                ...reg,
-                                camp_title: camp?.title,
-                                camp_venue: camp?.venue,
-                                camp_start_date: camp?.start_date,
-                                camp_end_date: camp?.end_date,
-                                camp_meal_pricing: camp?.meal_pricing
-                              })}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-bold transition-colors cursor-pointer shadow-2xs"
-                              title="View & Print Prasadam Pass with Meal Matrix and QR Code"
-                            >
-                              <Ticket className="w-2.5 h-2.5 text-amber-700" />
-                              <span>Pass &amp; QR</span>
-                            </button>
-                            {userAccess.isSuperAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenSuperAdminEdit(reg)}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-300 text-[9px] font-bold transition-all cursor-pointer shadow-2xs hover:scale-105"
-                                  title="Super Admin Emergency Edit: Modify devotee details, meal counts, arrival/departure dates, or fees"
-                                >
-                                  <Edit2 className="w-2.5 h-2.5 text-purple-700" />
-                                  <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenPassTransfer(reg)}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[9px] font-bold transition-all cursor-pointer shadow-2xs hover:scale-105"
-                                  title="Super Admin: Transfer pass, meals, and payment to another devotee or another camp"
-                                >
-                                  <ArrowRightLeft className="w-2.5 h-2.5 text-indigo-700" />
-                                  <span>Transfer</span>
-                                </button>
-                              </>
-                            )}
-                            {reg.is_cancelled && (
-                              <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
-                                  isRefunded
-                                    ? 'bg-purple-100 text-purple-900 border border-purple-300'
-                                    : isRefundPending
-                                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                    : 'bg-rose-100 text-rose-900 border border-rose-300'
-                                }`}
-                              >
-                                {isRefunded ? (
-                                  <>
-                                    <Undo2 className="w-2.5 h-2.5" />
-                                    <span>Refunded</span>
-                                  </>
-                                ) : isRefundPending ? (
-                                  <>
-                                    <Clock className="w-2.5 h-2.5" />
-                                    <span>Refund Pending</span>
-                                  </>
-                                ) : regRefundInfo.status === 'rejected' ? (
-                                  <span>Refund Rejected</span>
-                                ) : (
-                                  <span>Cancelled</span>
-                                )}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] sm:text-[11px] text-slate-400">
-                            {reg.gender} {reg.age ? `• ${reg.age} yrs` : ''}
-                          </div>
-                        </td>
-
-                        {/* Contact */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5">
-                          <div className="flex items-center gap-1 text-slate-800 font-medium">
-                            <Phone className="w-3 h-3 text-slate-400" />
-                            <span>{reg.whatsapp}</span>
-                          </div>
-                          <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-400 truncate max-w-[140px]">
-                            <Mail className="w-3 h-3 text-slate-400" />
-                            <span title={reg.email}>{reg.email}</span>
-                          </div>
-                        </td>
-
-                        {/* Temple & VOICE */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-slate-700">
-                          <div className="font-semibold text-slate-900">{reg.voice_name || '—'}</div>
-                          <div className="text-[10px] sm:text-[11px] text-slate-400">{reg.parent_temple || '—'}</div>
-                        </td>
-
-                        {/* Counselor & Center POC */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-slate-700">
-                          <div className="font-semibold text-slate-900 leading-tight">{reg.counselor_name || '—'}</div>
-                          {(reg.poc_name || reg.poc_contact) && (
-                            <div className="mt-1 text-[10px] sm:text-[10.5px] leading-tight">
-                              <div className="text-slate-500 font-medium truncate max-w-[130px]">
-                                <span className="text-slate-400">POC: </span>
-                                <span className="font-bold text-slate-800">{reg.poc_name || 'Coordinator'}</span>
-                              </div>
-                              {reg.poc_contact && (
-                                <a
-                                  href={`tel:${reg.poc_contact.replace(/[^0-9+]/g, '')}`}
-                                  className="font-mono text-[9.5px] sm:text-[10px] font-bold text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-0.5 mt-0.5"
-                                  title={`Call POC: ${reg.poc_name || ''}`}
-                                >
-                                  <Phone className="w-2.5 h-2.5 text-amber-600 shrink-0" />
-                                  <span>{reg.poc_contact}</span>
-                                </a>
-                              )}
-                            </div>
-                          )}
-                        </td>
-
-                        {/* Camp Track */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5">
-                          <span className="inline-block px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap">
-                            {reg.camp_track}
-                          </span>
-                          <div className="text-[9px] sm:text-[10px] text-slate-400 mt-0.5">{reg.participant_type}</div>
-                        </td>
-
-                        {/* Meal Span */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] text-slate-600 whitespace-nowrap">
-                          <div className="font-semibold text-slate-800">
-                            <span className="text-slate-400 font-normal">Arr: </span>
-                            {formatParticipantMealDate(reg.first_meal_date, camp?.start_date, camp?.meal_pricing)}
-                            <span className="text-slate-500 font-normal"> ({reg.first_meal_type})</span>
-                          </div>
-                          <div className="font-semibold text-slate-800">
-                            <span className="text-slate-400 font-normal">Dep: </span>
-                            {formatParticipantMealDate(reg.last_meal_date, camp?.start_date, camp?.meal_pricing)}
-                            <span className="text-slate-500 font-normal"> ({reg.last_meal_type})</span>
-                          </div>
-                        </td>
-
-                        {/* Accommodation */}
-                        <td className="py-2 px-1.5 sm:py-2.5 sm:px-2 text-center">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] font-bold ${
-                              reg.accommodation === 'Yes'
-                                ? 'bg-blue-50 text-blue-700'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {reg.accommodation}
-                          </span>
-                        </td>
-
-                        {/* Payment & Proof: Compact, attractive 2-line layout */}
-                        <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 whitespace-nowrap">
-                          <div className="flex flex-col items-start gap-1">
-                            {/* Top Line: Method badge */}
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-black uppercase tracking-wide ${
-                                isItt
-                                  ? 'bg-teal-50 text-teal-800 border border-teal-200'
-                                  : reg.payment_method === 'RAZORPAY'
-                                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                  : reg.payment_method === 'IDT'
-                                  ? 'bg-amber-50 text-amber-900 border border-amber-200'
-                                  : reg.payment_method === 'COUPON'
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : reg.payment_method === 'ROLE_WAIVER'
-                                  ? 'bg-purple-50 text-purple-800 border border-purple-200'
-                                  : 'bg-slate-50 text-slate-800 border border-slate-200'
-                              }`}
-                            >
-                              {isItt && <Landmark className="w-3 h-3 text-teal-700 shrink-0" />}
-                              {reg.payment_method === 'RAZORPAY' && <CreditCard className="w-3 h-3 text-indigo-600 shrink-0" />}
-                              {reg.payment_method === 'IDT' && <ShieldCheck className="w-3 h-3 text-amber-600 shrink-0" />}
-                              {reg.payment_method === 'COUPON' && <Tag className="w-3 h-3 text-emerald-600 shrink-0" />}
-                              <span>{isItt ? 'Inter-Temple' : reg.payment_method}</span>
-                            </span>
-
-                            {/* Bottom Line: Date & Quick Actions */}
-                            <div className="flex items-center gap-1.5 text-[10px]">
-                              {(reg.transaction_date || reg.payment_date) && (
-                                <span className="inline-flex items-center gap-0.5 text-slate-500 font-mono font-medium" title={`Payment Date: ${formatDisplayDate(reg.transaction_date || reg.payment_date)}`}>
-                                  <Calendar className="w-2.5 h-2.5 text-slate-400" />
-                                  <span>{formatDisplayDate(reg.transaction_date || reg.payment_date)}</span>
-                                </span>
-                              )}
-
-                              {isItt || reg.payment_method === 'IDT' ? (
-                                isProcessing ? (
-                                  (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenVerifyModal(reg)}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-[9.5px] transition-colors cursor-pointer shadow-2xs"
-                                      title="Click to cross-verify & approve"
-                                    >
-                                      <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" />
-                                      <span>Verify</span>
-                                    </button>
-                                  ) : (
-                                    <span className="text-amber-700 font-bold text-[9.5px] flex items-center gap-0.5">
-                                      <Clock className="w-2.5 h-2.5 text-amber-600" />
-                                      <span>Pending</span>
-                                    </span>
-                                  )
-                                ) : reg.payment_status === 'rejected' ? (
-                                  <span className="text-rose-600 font-bold text-[9.5px] flex items-center gap-0.5">
-                                    <XCircle className="w-2.5 h-2.5" />
-                                    <span>Rejected</span>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setViewDetailsReg(reg)}
-                                    className="inline-flex items-center gap-0.5 text-teal-700 hover:text-teal-900 hover:underline font-bold text-[10px] cursor-pointer"
-                                    title="View transfer details & receipt"
-                                  >
-                                    <Eye className="w-2.5 h-2.5" />
-                                    <span>Details</span>
-                                  </button>
-                                )
-                              ) : couponLabel ? (
-                                <span className="text-[9.5px] text-emerald-800 font-bold truncate max-w-[100px]" title={couponLabel}>
-                                  🎟️ {couponLabel}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                        </td>
-
-                        {/* Fee & Status: Sleek, compact & fully visible */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-right whitespace-nowrap">
-                          {Boolean(reg.is_waiting_list && !reg.waiting_list_approved_at) ? (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1.5 rounded-xl bg-indigo-50/90 border border-indigo-300 shadow-2xs">
-                              <span className="text-xs font-black text-indigo-950">
-                                ₹{paidAmount.toLocaleString('en-IN')}
-                              </span>
-                              <span className="text-[9.5px] text-indigo-800 font-extrabold flex items-center gap-1 mt-0.5">
-                                <Clock className="w-2.5 h-2.5 text-indigo-600" /> Waiting List
-                              </span>
-                              {reg.hotel_name && (
-                                <span className="text-[9px] text-slate-500 font-semibold max-w-[130px] truncate">
-                                  {reg.hotel_name}
-                                </span>
-                              )}
-                              <div className="flex items-center gap-1 mt-1">
-                                {reg.hotel_receipt_url && (
-                                  <a
-                                    href={reg.hotel_receipt_url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="px-1.5 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 text-[9px] font-bold inline-flex items-center gap-0.5 hover:bg-indigo-100 shadow-2xs"
-                                    title="View Hotel Booking Receipt"
-                                  >
-                                    <Eye className="w-2.5 h-2.5" />
-                                    <span>Receipt</span>
-                                  </a>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => reg.id && handleOpenApproveWaitingListModal(reg.id)}
-                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-extrabold flex items-center gap-0.5 shadow-2xs cursor-pointer"
-                                  title="Approve accommodation & release pass to devotee"
-                                >
-                                  <CheckCircle className="w-2.5 h-2.5" />
-                                  <span>Approve Pass</span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : isProcessing ? (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-amber-50/90 border border-amber-300 shadow-2xs">
-                              <span className="text-xs font-black text-amber-950">
-                                ₹{pendingAmount.toLocaleString('en-IN')}
-                              </span>
-                              <span className="text-[9.5px] text-amber-800 font-bold flex items-center gap-1 mt-0.5">
-                                <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" /> Pending Approval
-                              </span>
-                            </div>
-                          ) : reg.payment_status === 'rejected' ? (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-300 shadow-2xs" title={reg.cancellation_reason || 'Rejected by Admin'}>
-                              <span className="text-xs font-semibold text-slate-400 line-through">
-                                ₹{grossCost.toLocaleString('en-IN')}
-                              </span>
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider mt-0.5">
-                                <XCircle className="w-2.5 h-2.5" /> Rejected
-                              </span>
-                            </div>
-                          ) : reg.is_cancelled ? (
-                            isRefunded ? (
-                              <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-purple-50 border border-purple-200 shadow-2xs">
-                                <div className="text-xs font-black text-purple-900">
-                                  ₹{paidAmount.toLocaleString('en-IN')}
-                                </div>
-                                <span className="inline-flex items-center gap-1 text-[9.5px] text-purple-800 font-bold mt-0.5">
-                                  <Undo2 className="w-2.5 h-2.5 text-purple-600" /> Refunded: ₹{regRefundInfo.amount.toLocaleString('en-IN')}
-                                </span>
-                                {paidAmount > regRefundInfo.amount && (
-                                  <span className="text-[8.5px] text-purple-700 font-semibold mt-0.5">
-                                    ₹{(paidAmount - regRefundInfo.amount).toLocaleString('en-IN')} Retained (Fee)
-                                  </span>
-                                )}
-                              </div>
-                            ) : isRefundPending ? (
-                              <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-300 shadow-2xs">
-                                <div className="text-xs font-black text-amber-900">
-                                  ₹{paidAmount.toLocaleString('en-IN')}
-                                </div>
-                                <span className="inline-flex items-center gap-1 text-[9.5px] text-amber-800 font-bold mt-0.5">
-                                  <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" /> Refund Pending
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 shadow-2xs">
-                                <span className="text-xs font-black text-rose-900">
-                                  ₹{paidAmount.toLocaleString('en-IN')}
-                                </span>
-                                <span className="text-[9.5px] text-rose-700 font-bold mt-0.5">
-                                  Cancelled (Non-refundable)
-                                </span>
-                              </div>
-                            )
-                          ) : isFreeMethod ? (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200 shadow-2xs">
-                              <span className="text-xs font-black text-slate-800">
-                                ₹0
-                              </span>
-                              <span className="text-[9.5px] text-purple-700 font-bold mt-0.5">
-                                Waived
-                              </span>
-                            </div>
-                          ) : discount > 0 ? (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 shadow-2xs">
-                              <span className="text-xs font-black text-teal-950">
-                                ₹{netReceived.toLocaleString('en-IN')}
-                              </span>
-                              <span className="text-[9.5px] text-teal-700 font-bold flex items-center gap-1 mt-0.5">
-                                <CheckCircle2 className="w-2.5 h-2.5 text-teal-600" /> Full (-₹{discount})
-                              </span>
-                              {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
-                                const surchargePct = Number(
-                                  camp?.payment_config?.surcharge_percent ??
-                                  (camp as any)?.online_payment_surcharge_percent ??
-                                  0
-                                );
-                                const gatewayFee = Math.round(netReceived * (surchargePct / 100));
-                                const totalPaid = netReceived + gatewayFee;
-                                return gatewayFee > 0 ? (
-                                  <span className="text-[8.5px] text-indigo-700 font-extrabold mt-0.5" title={`Gross paid at Razorpay: ₹${totalPaid} (incl. ₹${gatewayFee} gateway fee)`}>
-                                    Paid: ₹{totalPaid.toLocaleString('en-IN')} (incl. fee)
-                                  </span>
-                                ) : null;
-                              })()}
-                            </div>
-                          ) : (
-                            <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-emerald-50/90 border border-emerald-300/90 shadow-2xs">
-                              <span className="text-xs font-black text-emerald-900">
-                                ₹{netReceived.toLocaleString('en-IN')}
-                              </span>
-                              <span className="text-[9.5px] text-emerald-700 font-bold flex items-center gap-1 mt-0.5">
-                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" /> Received in Full
-                              </span>
-                              {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
-                                const surchargePct = Number(
-                                  camp?.payment_config?.surcharge_percent ??
-                                  (camp as any)?.online_payment_surcharge_percent ??
-                                  0
-                                );
-                                const gatewayFee = Math.round(netReceived * (surchargePct / 100));
-                                const totalPaid = netReceived + gatewayFee;
-                                return gatewayFee > 0 ? (
-                                  <span className="text-[8.5px] text-indigo-700 font-extrabold mt-0.5" title={`Gross paid at Razorpay: ₹${totalPaid} (incl. ₹${gatewayFee} gateway processing fee)`}>
-                                    Paid: ₹{totalPaid.toLocaleString('en-IN')} (incl. fee)
-                                  </span>
-                                ) : null;
-                              })()}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Pagination Controls Bar (10 - 20 - 50 - 100 - All) */}
-            <div className="p-4 border-t border-slate-200/80 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 font-medium">
-              <div className="flex items-center gap-4">
-                <span>
-                  Showing <strong className="text-slate-900">{totalFilteredCount === 0 ? 0 : startIndex + 1}</strong> to{' '}
-                  <strong className="text-slate-900">{endIndex}</strong> of{' '}
-                  <strong className="text-slate-900">{totalFilteredCount}</strong> devotees
-                </span>
-
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500 text-[11px]">Rows:</span>
-                  <select
-                    value={pageSize}
-                    onChange={(e) => setPageSize(Number(e.target.value))}
-                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-bold shadow-2xs outline-none cursor-pointer hover:border-amber-400 focus:border-amber-500"
-                  >
-                    <option value={10}>10</option>
-                    <option value={20}>20</option>
-                    <option value={50}>50</option>
-                    <option value={100}>100</option>
-                    <option value={-1}>All</option>
-                  </select>
-                </div>
+                <select
+                  value={selectedPayment}
+                  onChange={(e) => setSelectedPayment(e.target.value)}
+                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All Payment &amp; Status</option>
+                  {waitingListCount > 0 && (
+                    <option value="WAITING_LIST">⏳ Waiting List ({waitingListCount})</option>
+                  )}
+                  <option value="PROCESSING">⏳ Pending ({processingCount})</option>
+                  <option value="REFUNDED">💸 Refunded ({cancelledDevoteesCount})</option>
+                  <option value="INTER_TEMPLE_TRANSFER">🏛️ ISKCON to ISKCON Transfer</option>
+                  <option value="RAZORPAY">Razorpay / UPI</option>
+                  <option value="IDT">IDT Transfer (NVCC)</option>
+                  <option value="COUPON">Promo / Coupon</option>
+                  <option value="ROLE_WAIVER">Role Waiver</option>
+                </select>
               </div>
-
-              {/* Page Navigator */}
-              {totalPages > 1 && pageSize !== -1 && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={safeCurrentPage <= 1}
-                    onClick={() => setCurrentPage(1)}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
-                    title="First Page"
-                  >
-                    <ChevronsLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={safeCurrentPage <= 1}
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
-                    title="Previous Page"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-
-                  <div className="flex items-center gap-1 px-1">
-                    {Array.from({ length: totalPages }, (_, i) => i + 1)
-                      .filter((p) => p === 1 || p === totalPages || Math.abs(p - safeCurrentPage) <= 1)
-                      .map((p, idx, arr) => {
-                        const prev = arr[idx - 1];
-                        return (
-                          <React.Fragment key={p}>
-                            {prev && p - prev > 1 && (
-                              <span className="px-1 text-slate-400">...</span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setCurrentPage(p)}
-                              className={`w-7 h-7 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                safeCurrentPage === p
-                                  ? 'bg-amber-600 text-white shadow-xs'
-                                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                              }`}
-                            >
-                              {p}
-                            </button>
-                          </React.Fragment>
-                        );
-                      })}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={safeCurrentPage >= totalPages}
-                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
-                    title="Next Page"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={safeCurrentPage >= totalPages}
-                    onClick={() => setCurrentPage(totalPages)}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
-                    title="Last Page"
-                  >
-                    <ChevronsRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
             </div>
-          </div>
-        )}
-      </>
-    )}
 
-    {/* VIEW 2: REFUND REQUESTS: Compact on Mobile */}
-    {activeView === 'refunds' && (userAccess.isSuperAdmin || userAccess.canRefunds) && (
-      <div className="space-y-3.5 sm:space-y-5 animate-in fade-in duration-200">
-        {/* Refund Metrics: Compact on Mobile */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5">
-          <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-xs">
-            <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-              Total Refund Requests
-            </span>
-            <span className="text-lg sm:text-2xl font-black text-slate-900 mt-0.5 sm:mt-1 block">
-              {refundRequests.length}
-            </span>
-            <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">
-              {completedRefundsCount} Transferred • {pendingRefundsCount} Pending
-            </span>
-          </div>
-
-          <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-amber-50/50 border border-amber-200/80 shadow-xs">
-            <span className="text-[9px] sm:text-[10px] font-bold text-amber-800 uppercase tracking-wider block flex items-center gap-1">
-              <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />
-              <span className="truncate">Pending Payout</span>
-            </span>
-            <span className="text-lg sm:text-2xl font-black text-amber-700 mt-0.5 sm:mt-1 block">
-              ₹{pendingRefundAmount.toLocaleString('en-IN')}
-            </span>
-            <span className="text-[9px] sm:text-[10px] text-amber-800 font-semibold block truncate">
-              {pendingRefundsCount} Devotee(s) awaiting
-            </span>
-          </div>
-
-          <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-emerald-50/50 border border-emerald-200/80 shadow-xs">
-            <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider block flex items-center gap-1">
-              <CheckCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />
-              <span className="truncate">Refunded / Paid</span>
-            </span>
-            <span className="text-lg sm:text-2xl font-black text-emerald-700 mt-0.5 sm:mt-1 block">
-              ₹{completedRefundAmount.toLocaleString('en-IN')}
-            </span>
-            <span className="text-[9px] sm:text-[10px] text-emerald-800 font-semibold block truncate">
-              {completedRefundsCount} Payout(s) transferred
-            </span>
-          </div>
-
-          <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-xs">
-            <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
-              <Banknote className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />
-              <span className="truncate">Policy Calculation</span>
-            </span>
-            <p className="text-[9px] sm:text-[10px] text-slate-500 mt-1 leading-snug line-clamp-2 sm:line-clamp-none">
-              Computed on base fee, meals &amp; accommodation. Gateway fees (2%) are non-refundable.
-            </p>
-          </div>
-        </div>
-
-        {/* Search & Status Filter: Compact on Mobile */}
-        <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row gap-2 sm:gap-3 items-center justify-between">
-          <div className="relative flex-1 w-full">
-            <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={refundSearchTerm}
-              onChange={(e) => setRefundSearchTerm(e.target.value)}
-              placeholder="Search refunds by devotee name, phone, email, or UPI..."
-              className="w-full pl-8 sm:pl-10 pr-3 sm:pr-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 outline-none transition-all placeholder:text-slate-400 shadow-2xs hover:border-amber-400"
-            />
-          </div>
-
-          <select
-            value={refundStatusFilter}
-            onChange={(e) => setRefundStatusFilter(e.target.value)}
-            className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto"
-          >
-            <option value="all">All Statuses ({refundRequests.length})</option>
-            <option value="pending">⏳ Pending Payout ({pendingRefundsCount})</option>
-            <option value="refunded">✅ Money Transferred ({completedRefundsCount})</option>
-            <option value="rejected">❌ Rejected</option>
-          </select>
-        </div>
-
-        {/* Refunds Table: Compact on Mobile */}
-        {filteredRefundRequests.length === 0 ? (
-          <div className="text-center py-12 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs">
-            <Undo2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-            <h3 className="text-sm sm:text-base font-bold text-slate-800">No Refund Requests</h3>
-            <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-              {refundSearchTerm || refundStatusFilter !== 'all'
-                ? 'No requests match your search criteria.'
-                : 'No devotees have requested cancellations or refunds for this camp retreat.'}
-            </p>
-          </div>
-        ) : (
-          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200 text-[9px] sm:text-[10px] uppercase tracking-wider">
-                  <tr>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-4">Devotee / POC</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Original Payment</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Cancellation Details</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Reason</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Payout Target</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Refund Due (₹)</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-center">Status</th>
-                    <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredRefundRequests.map((req) => {
-                    const isPending = req.status === 'pending';
-                    const isRefunded = req.status === 'refunded';
-                    const isRejected = req.status === 'rejected';
-
-                    const attendeeCount = Array.isArray(req.cancelled_registrations) ? req.cancelled_registrations.length : 1;
-                    const attendeeNames = Array.isArray(req.cancelled_registrations)
-                      ? req.cancelled_registrations.map((cr: any) => cr.participant_name).join(', ')
-                      : req.poc_name;
-
-                    return (
-                      <tr key={req.id} className="hover:bg-slate-50/70 transition-colors">
-                        {/* Devotee / POC */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-4">
-                          <div className="font-bold text-slate-900">{req.poc_name}</div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                            <Phone className="w-3 h-3 text-slate-400" />
-                            <span>{req.poc_contact}</span>
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
-                            {req.email}
-                          </div>
-                        </td>
-
-                        {/* Original Payment */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                          {(() => {
-                            const origPay = getRefundOriginalPayment(req);
-                            if (origPay.isIdt) {
-                              return (
-                                <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold">
-                                    <Building2 className="w-3 h-3 text-amber-600" />
-                                    <span>IDT</span>
-                                  </span>
-                                  <div className="text-[11px] font-bold text-slate-800 truncate max-w-[160px]" title={origPay.deductionSource ? `SERP: ${origPay.deductionSource}` : 'IDT Deduction'}>
-                                    {origPay.deductionSource ? `SERP: ${origPay.deductionSource}` : 'IDT Deduction'}
-                                  </div>
-                                  {origPay.voiceName && (
-                                    <div className="text-[10px] text-slate-500 font-medium truncate max-w-[160px]" title={`Center: ${origPay.voiceName}`}>
-                                      {origPay.voiceName}
-                                    </div>
-                                  )}
-                                  {origPay.passcode && (
-                                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100/70 border border-amber-200 text-[9.5px] font-mono font-bold text-amber-900" title="IDT Authorization Code Used">
-                                      <KeyRound className="w-2.5 h-2.5 text-amber-700" />
-                                      <span>{origPay.passcode}</span>
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            }
-                            if (origPay.isItt) {
-                              return (
-                                <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-300 text-[10px] font-bold">
-                                    <Landmark className="w-3 h-3 text-indigo-600" />
-                                    <span>ITT</span>
-                                  </span>
-                                  <div className="text-[11px] font-mono font-bold text-slate-800 truncate max-w-[160px]" title={origPay.txnRef || ''}>
-                                    UTR: {origPay.txnRef || '—'}
-                                  </div>
-                                  {origPay.screenshotUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
-                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
-                                    >
-                                      <FileText className="w-2.5 h-2.5" />
-                                      <span>View Proof</span>
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            }
-                            if (origPay.isRazorpay) {
-                              return (
-                                <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-300 text-[10px] font-bold">
-                                    <CreditCard className="w-3 h-3 text-blue-600" />
-                                    <span>Razorpay</span>
-                                  </span>
-                                  <div className="text-[10px] font-mono font-bold text-slate-700 truncate max-w-[160px]" title={origPay.paymentId || ''}>
-                                    {origPay.paymentId ? origPay.paymentId : 'Online Gateway'}
-                                  </div>
-                                </div>
-                              );
-                            }
-                            if (origPay.isCash) {
-                              return (
-                                <div>
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
-                                    <Banknote className="w-3 h-3 text-emerald-600" />
-                                    <span>Cash</span>
-                                  </span>
-                                </div>
-                              );
-                            }
-                            if (origPay.isCoupon) {
-                              return (
-                                <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-300 text-[10px] font-bold">
-                                    <Tag className="w-3 h-3 text-purple-600" />
-                                    <span>{origPay.methodUpper || 'Coupon'}</span>
-                                  </span>
-                                  {origPay.couponCode && (
-                                    <div className="text-[10px] font-mono font-bold text-purple-700">
-                                      {origPay.couponCode}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            }
-                            return (
-                              <div>
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold">
-                                  <span>{origPay.rawMethod || 'Standard'}</span>
-                                </span>
-                              </div>
-                            );
-                          })()}
-                        </td>
-
-                        {/* Cancellation Details */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                          <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap mb-0.5">
-                            {req.cancellation_type === 'PARTIAL_ATTENDEES'
-                              ? `${attendeeCount} Batch Devotee(s)`
-                              : req.cancellation_type === 'PARTIAL_DAYS'
-                              ? 'Modified Days / Itinerary'
-                              : 'Full Cancellation'}
-                          </span>
-                          <div className="text-[11px] text-slate-600 font-medium line-clamp-2 max-w-[200px]" title={attendeeNames}>
-                            {attendeeNames}
-                          </div>
-                        </td>
-
-                        {/* Reason */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                          <div className="text-[11px] text-slate-700 italic max-w-[180px] truncate" title={req.reason || 'No reason provided'}>
-                            {req.reason || '—'}
-                          </div>
-                          {isRejected && (
-                            <div className="text-[10px] text-rose-700 font-semibold mt-1 flex items-center gap-1" title={req.admin_notes || 'No remark given'}>
-                              <AlertCircle className="w-3 h-3 shrink-0 text-rose-500" />
-                              <span className="truncate max-w-[170px]">Remark: {req.admin_notes || 'None'}</span>
-                            </div>
-                          )}
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {req.created_at ? new Date(req.created_at).toLocaleDateString('en-IN') : ''}
-                          </div>
-                        </td>
-
-                        {/* Payout Target */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                          {req.payout_type === 'UPI' ? (
-                            <div className="space-y-0.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
-                                  UPI
-                                </span>
-                                <span className="font-mono text-xs font-bold text-slate-900">{req.upi_id}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(req.upi_id || '');
-                                    toast.success('Copied UPI ID: ' + req.upi_id);
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-emerald-700 cursor-pointer"
-                                  title="Copy UPI ID"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="space-y-0.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-bold">
-                                  Bank
-                                </span>
-                                <span className="font-mono text-xs font-bold text-slate-900">{req.account_number}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(req.account_number || '');
-                                    toast.success('Copied Account Number: ' + req.account_number);
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-blue-700 cursor-pointer"
-                                  title="Copy Account Number"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                </button>
-                              </div>
-                              <div className="text-[10px] text-slate-500 font-medium">
-                                IFSC: <span className="font-mono font-bold text-slate-700">{req.ifsc_code}</span> • {req.account_name}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-
-                        {/* Refund Amount */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
-                          <span className="text-sm font-black text-amber-700 block">
-                            ₹{Number(req.refund_amount || 0).toLocaleString('en-IN')}
-                          </span>
-                          <span className="text-[10px] text-slate-400 block">
-                            Orig: ₹{Number(req.original_total_amount || 0).toLocaleString('en-IN')}
-                          </span>
-                        </td>
-
-                        {/* Status */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-center whitespace-nowrap">
-                          {isPending ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]">
-                              <Clock className="w-3 h-3 text-amber-600 animate-pulse" />
-                              <span>Pending Payout</span>
-                            </span>
-                          ) : isRefunded ? (
-                            <div>
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">
-                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                <span>Money Transferred</span>
-                              </span>
-                              {req.payout_date && (
-                                <div className="text-[10px] text-slate-400 mt-0.5">
-                                  {formatDisplayDate(req.payout_date)}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 border border-rose-300 font-bold text-[10px]">
-                              <X className="w-3 h-3 text-rose-600" />
-                              <span>Rejected</span>
-                            </span>
-                          )}
-                        </td>
-
-                        {/* Action Buttons */}
-                        <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
-                          {isPending ? (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenPayoutModal(req, 'refund')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all cursor-pointer"
-                                title="Record bank/UPI payout"
-                              >
-                                <Banknote className="w-3.5 h-3.5" />
-                                <span>Record Payout</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenPayoutModal(req, 'reject')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-all cursor-pointer"
-                                title="Reject refund request"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                                <span>Reject</span>
-                              </button>
-                            </div>
-                          ) : isRefunded ? (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setViewRefundReceipt(req)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3 text-slate-600" />
-                                <span>View Receipt</span>
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setViewRefundReceipt(req)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3 text-slate-600" />
-                                <span>View Details</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleReopenRefund(req)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px] transition-colors cursor-pointer"
-                                title="Reopen back to pending"
-                              >
-                                <RotateCcw className="w-3 h-3 text-amber-600" />
-                                <span>Reopen</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenPayoutModal(req, 'refund')}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs transition-all cursor-pointer"
-                                title="Pay refund now"
-                              >
-                                <Banknote className="w-3 h-3" />
-                                <span>Pay Out</span>
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-    )}
-
-    {/* VIEW 3: PRASADAM LOGS & KITCHEN TALLY */}
-    {activeView === 'prasadam' && (userAccess.isSuperAdmin || userAccess.canPrasadam) && (
-      <CampPrasadamTab
-        campId={campId}
-        camp={camp}
-        onOpenScanner={() => setIsQrScannerOpen(true)}
-        onViewPass={(regId) => {
-          const found = registrations.find(r => r.id === regId);
-          if (found) setViewPassReg(found);
-        }}
-      />
-    )}
-
-    {/* VIEW: ACCOMMODATION & HOUSING MANAGEMENT */}
-    {activeView === 'accommodation' && (
-      <CampAccommodationTab
-        campId={campId}
-        camp={camp}
-        registrations={registrations}
-        onViewPass={(regId) => {
-          const found = registrations.find(r => r.id === regId);
-          if (found) setViewPassReg(found);
-        }}
-        onApproveWaitingList={async (regId) => {
-          handleOpenApproveWaitingListModal(regId);
-        }}
-        onRefresh={() => {
-          loadData();
-        }}
-      />
-    )}
-
-    {/* VIEW 4: CENTER POC DIRECTORY & COORDINATORS */}
-    {activeView === 'pocs' && (
-      <div className="space-y-3 sm:space-y-4">
-        {/* Header Banner & Quick Sharing Actions */}
-        <div className="p-3 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border border-amber-300 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center font-black shadow-xs">
-                <UserCheck className="w-4 h-4" />
+            {/* Table View: Clean, Uniform Row Heights */}
+            {loading ? (
+              <div className="flex flex-col items-center justify-center py-16 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs">
+                <Loader2 className="w-7 h-7 text-amber-600 animate-spin mb-2" />
+                <p className="text-xs text-slate-500 font-medium">Loading attendee records...</p>
               </div>
-              <div>
-                <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
-                  Center POC Directory &amp; Coordinators
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-600 font-medium">
-                  Contact list of center coordinators handling devotee registrations for {camp?.title || 'this camp'}.
+            ) : filteredRegistrations.length === 0 ? (
+              <div className="text-center py-12 sm:py-16 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs">
+                <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-800">No Registrations Found</h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-1">
+                  {searchTerm || selectedTrack !== 'all' || selectedRole !== 'all' || selectedPayment !== 'all'
+                    ? 'Try adjusting your search criteria or filters.'
+                    : 'No attendees have registered for this camp yet.'}
                 </p>
               </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleCopyAllPocs}
-              disabled={allCampPocsCombined.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
-              title="Copy entire formatted POC directory to clipboard"
-            >
-              {copiedAllPocs ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-600" />}
-              <span>{copiedAllPocs ? 'Copied Directory!' : 'Copy Directory'}</span>
-            </button>
-
-            <a
-              href={getWhatsAppPocsShareLink()}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-xs transition-all active:scale-95 ${
-                allCampPocsCombined.length === 0 ? 'pointer-events-none opacity-50' : ''
-              }`}
-              title="Share POC directory on WhatsApp"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>Share on WhatsApp</span>
-            </a>
-          </div>
-        </div>
-
-        {/* Search & Stats Bar */}
-        <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
-          <div className="relative w-full sm:w-80">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={pocSearchTerm}
-              onChange={(e) => setPocSearchTerm(e.target.value)}
-              placeholder="Search center, coordinator name, phone..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
-            />
-          </div>
-
-          <div className="text-[11px] sm:text-xs text-slate-500 font-semibold self-end sm:self-auto">
-            Showing <strong className="text-slate-900">{filteredCampPocs.length}</strong> centers • <strong className="text-slate-900">{activeDevoteesCount}</strong> total attendees
-          </div>
-        </div>
-
-        {/* POC Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          {filteredCampPocs.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 text-xs space-y-1">
-              <UserCheck className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="font-semibold text-slate-600">No center POCs found matching your search</p>
-              <p className="text-[11px]">POCs are recorded as center managers begin registering devotees.</p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                  <tr>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">#</th>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Center Name</th>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Point of Contact (POC)</th>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Mobile Number</th>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-center">Attendees</th>
-                    <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-right">Quick Contact</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredCampPocs.map((poc, idx) => {
-                    const cleanPhone = (poc.pocPhone || '').replace(/[^0-9]/g, '').slice(-10);
-                    const isCopied = copiedPocId === poc.id;
-                    return (
-                      <tr key={poc.id || idx} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-2.5 px-3 font-mono text-slate-400 text-[11px]">
-                          {idx + 1}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="font-extrabold text-slate-900 block text-xs">
-                            {poc.centerName}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-800">
-                          <div className="flex items-center gap-1.5">
-                            <div className="w-6 h-6 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] flex items-center justify-center shrink-0">
-                              {poc.pocName.charAt(0).toUpperCase()}
-                            </div>
-                            <span>{poc.pocName}</span>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
-                          {poc.pocPhone ? (
-                            <a
-                              href={`tel:${poc.pocPhone}`}
-                              className="text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-1"
-                              title="Click to call"
-                            >
-                              <Phone className="w-3 h-3 text-amber-600 shrink-0" />
-                              <span>{poc.pocPhone}</span>
-                            </a>
-                          ) : (
-                            <span className="text-slate-400 font-normal italic">Not recorded</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-center">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
-                            {poc.attendeesCount} Devotee{poc.attendeesCount !== 1 ? 's' : ''}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {cleanPhone && (
-                              <>
-                                <a
-                                  href={`tel:${cleanPhone}`}
-                                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-600 hover:text-white text-slate-700 transition-colors shadow-2xs"
-                                  title={`Call ${poc.pocName}`}
-                                >
-                                  <Phone className="w-3.5 h-3.5" />
-                                </a>
-                                <a
-                                  href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hare Krishna HG ${poc.pocName}ji! Regarding ${camp?.title || 'Camp'} devotee registrations for ${poc.centerName}:`)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="p-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 transition-colors shadow-2xs"
-                                  title={`WhatsApp ${poc.pocName}`}
-                                >
-                                  <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
-                                </a>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(`${poc.pocName} (${poc.centerName}) - ${poc.pocPhone}`);
-                                setCopiedPocId(poc.id);
-                                setTimeout(() => setCopiedPocId(null), 2000);
-                              }}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors shadow-2xs cursor-pointer"
-                              title="Copy contact"
-                            >
-                              {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
-                        </td>
+            ) : (
+              <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-[10px] sm:text-[11px] uppercase tracking-wider">Participant</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Contact</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Temple &amp; VOICE</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Counselor</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Camp Track</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Itinerary</th>
+                        <th className="py-2 px-1.5 sm:py-2.5 sm:px-2 text-[10px] sm:text-[11px] uppercase tracking-wider text-center">Acc.</th>
+                        <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider whitespace-nowrap">Payment</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-[10px] sm:text-[11px] uppercase tracking-wider text-right whitespace-nowrap">Fee &amp; Status (₹)</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-    )}
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {paginatedRegistrations.map((reg) => {
+                        const { grossCost, discount, paidAmount, netReceived, isFreeMethod, isProcessing, pendingAmount } = getRegFinancials(reg);
+                        const isItt = reg.payment_method === 'INTER_TEMPLE_TRANSFER' || reg.payment_method === 'ITT';
+                        const couponLabel = reg.coupon_code || (reg.deduction_source && reg.deduction_source.includes('Coupon:') ? reg.deduction_source.replace('Coupon:', '').trim() : '');
+                        const regRefundInfo = getRegRefundInfo(reg.id);
+                        const isRefunded = reg.is_cancelled && regRefundInfo.status === 'refunded';
+                        const isRefundPending = reg.is_cancelled && regRefundInfo.status === 'pending';
+                        const isCancelledNoRefund = reg.is_cancelled && (!regRefundInfo.status || regRefundInfo.status === 'rejected');
+                        const isTransferRejected = reg.payment_status === 'rejected';
 
-    {/* VIEW 6: FINANCIAL AUDIT & RECONCILIATION */}
-    {activeView === 'financial_audit' && (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) && camp && (
-      <CampFinancialAuditTab
-        camp={camp}
-        userAccess={{
-          isSuperAdmin: userAccess.isSuperAdmin,
-          canPaymentApprovals: userAccess.canPaymentApprovals
-        }}
-      />
-    )}
+                        const isIdtReg = (reg.payment_method || '').toUpperCase() === 'IDT';
+                        const isDiscountOrFreeReg = Boolean(discount > 0 || isFreeMethod || reg.coupon_code);
 
-    {/* VIEW 5: ALL TRANSACTIONS & TRANSFER BATCHES (FINANCIAL AUDIT & BATCH ACTIONS) */}
-    {activeView === 'batches' && (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) && (
-      <div className="space-y-3 sm:space-y-4">
-        {/* Financial Summary & Reconciliation Cards (Matches Audit Desk Waterfall) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2 sm:gap-2.5">
-          {/* Card 1: Gross Value (Total Transactions before discounts) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[9.5px] sm:text-[10.5px] font-bold text-slate-500 uppercase tracking-wider block">Total Transactions</span>
-              {isBatchFilterActive && (
-                <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-100 text-amber-900 font-extrabold border border-amber-300">
-                  Filtered
-                </span>
-              )}
-            </div>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-slate-900 mt-0.5">
-              ₹{grossBatchesAmount.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-slate-500 font-medium block truncate mt-0.5">
-              {isBatchFilterActive ? (
-                <>{filteredBatches.length} of {transferBatches.length} Batches</>
-              ) : (
-                <>{transferBatches.length} Batches • {totalDevoteesInBatches} Devotees</>
-              )}
-            </span>
-          </div>
+                        const rowHighlightClass = isRefunded
+                          ? 'bg-purple-100/80 hover:bg-purple-200/90 border-l-[6px] border-l-purple-600 text-slate-900'
+                          : isRefundPending
+                            ? 'bg-rose-100/80 hover:bg-rose-200/90 border-l-[6px] border-l-rose-600 text-slate-900'
+                            : isTransferRejected
+                              ? 'bg-rose-100/80 hover:bg-rose-200/90 border-l-[6px] border-l-rose-600 text-slate-900'
+                              : isCancelledNoRefund
+                                ? 'bg-rose-100/70 hover:bg-rose-200/80 border-l-[6px] border-l-rose-500 text-slate-900'
+                                : isProcessing
+                                  ? 'bg-yellow-100/90 hover:bg-yellow-200 border-l-[6px] border-l-yellow-500 text-slate-900'
+                                  : isDiscountOrFreeReg
+                                    ? 'bg-orange-100/80 hover:bg-orange-200 border-l-[6px] border-l-orange-500 text-slate-900'
+                                    : isItt
+                                      ? 'bg-teal-100/75 hover:bg-teal-200 border-l-[6px] border-l-teal-600 text-slate-900'
+                                      : isIdtReg
+                                        ? 'bg-sky-100/75 hover:bg-sky-200 border-l-[6px] border-l-sky-600 text-slate-900'
+                                        : 'bg-emerald-100/75 hover:bg-emerald-200 border-l-[6px] border-l-emerald-600 text-slate-900';
 
-          {/* Card 2: Coupons & Special Waivers */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-orange-50/50 border border-orange-200/80 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-orange-800 uppercase tracking-wider flex items-center justify-between">
-              <span>Coupons / Waivers</span>
-              <Tag className="w-3.5 h-3.5 text-orange-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-orange-700 mt-0.5">
-              -₹{totalDiscountAmount.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-orange-900 font-semibold block truncate mt-0.5">
-              {discountBatchesCount} Subsidized Batches
-            </span>
-          </div>
-
-          {/* Card 3: Net Cash Received (Actual Inflow in Bank & Gateway) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-300 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider flex items-center justify-between">
-              <span>Net Cash Received</span>
-              <Banknote className="w-3.5 h-3.5 text-emerald-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-emerald-700 mt-0.5">
-              ₹{approvedBatchesAmount.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-emerald-800 font-semibold block truncate mt-0.5">
-              Inflow in Bank &amp; Gateway
-            </span>
-          </div>
-
-          {/* Card 4: Razorpay Gateway Breakdown (Gross Paid, Camp Retained, Gateway Fee) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider flex items-center justify-between">
-              <span>Razorpay Online</span>
-              <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-emerald-700 mt-0.5">
-              ₹{razorpayAmount.toLocaleString('en-IN')}
-            </div>
-            <div className="text-[9px] sm:text-[10px] text-slate-500 font-semibold mt-0.5 space-y-0.5 leading-tight">
-              <div>Paid: <strong className="text-indigo-950 font-bold">₹{razorpayGrossPaid.toLocaleString('en-IN')}</strong></div>
-              <div className="text-emerald-700 font-bold">Camp: ₹{razorpayAmount.toLocaleString('en-IN')} &bull; Fee: +₹{razorpaySurchargeTotal.toLocaleString('en-IN')}</div>
-            </div>
-          </div>
-
-          {/* Card 5: ITT & IDT Transfers */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-teal-800 uppercase tracking-wider flex items-center justify-between">
-              <span>Transfers (ITT / IDT)</span>
-              <Landmark className="w-3.5 h-3.5 text-teal-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-teal-700 mt-0.5">
-              ₹{(ittAmount + idtAmount).toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-slate-500 font-medium block truncate mt-0.5">
-              ITT: ₹{ittAmount.toLocaleString('en-IN')} • IDT: ₹{idtAmount.toLocaleString('en-IN')}
-            </span>
-          </div>
-
-          {/* Card 6: Completed Refunds */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-purple-50/60 border border-purple-200 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-purple-800 uppercase tracking-wider flex items-center justify-between">
-              <span>Total Refunded</span>
-              <Undo2 className="w-3.5 h-3.5 text-purple-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-purple-700 mt-0.5">
-              ₹{batchRefundAmount.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-purple-900 font-semibold block truncate mt-0.5">
-              {batchRefundsCount} {batchRefundsCount === 1 ? 'Refunded Batch' : 'Refunded Batches'}
-            </span>
-          </div>
-
-          {/* Card 7: Net Available Balance */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200 shadow-2xs">
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold text-indigo-900 uppercase tracking-wider flex items-center justify-between">
-              <span>Net Available</span>
-              <DollarSign className="w-3.5 h-3.5 text-indigo-600" />
-            </span>
-            <div className="text-sm sm:text-base lg:text-lg font-black text-indigo-700 mt-0.5">
-              ₹{batchNetAvailableAmount.toLocaleString('en-IN')}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-indigo-800 font-semibold block truncate mt-0.5">
-              Inflow - Completed Refunds
-            </span>
-          </div>
-        </div>
-
-        {/* Action Needed Banner if pending approval */}
-        {totalPendingBatchesCount > 0 && (
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-3 text-amber-900 text-xs font-semibold">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-              <span><strong>Action Needed:</strong> {totalPendingBatchesCount} offline transfer batch(es) totaling ₹{totalPendingBatchesAmount.toLocaleString('en-IN')} awaiting review &amp; verification.</span>
-            </div>
-            <button
-              onClick={() => {
-                setBatchStatusFilter('processing');
-                setBatchMethodFilter('all');
-                setBatchSearchTerm('');
-              }}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
-            >
-              Filter Pending Batches
-            </button>
-          </div>
-        )}
-
-        {/* Filters, Search & Ledger Exports Bar */}
-        <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row gap-2 items-stretch lg:items-center justify-between">
-          <div className="relative flex-1 w-full">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={batchSearchTerm}
-              onChange={(e) => setBatchSearchTerm(e.target.value)}
-              placeholder="Search by payer / POC name, phone, Razorpay ID, bank UTR, center, or attendee..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <select
-              value={batchMethodFilter}
-              onChange={(e: any) => setBatchMethodFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
-            >
-              <option value="all">All Payment Modes ({transferBatches.length})</option>
-              <option value="RAZORPAY">Razorpay Gateway ({totalRazorpayBatchesCount})</option>
-              <option value="ITT">Inter-Temple Transfer (ITT) ({totalIttBatchesCount})</option>
-              <option value="IDT">Dept Transfer (IDT) ({totalIdtBatchesCount})</option>
-              <option value="DISCOUNT">Coupons &amp; Discounts ({totalDiscountBatchesCount})</option>
-            </select>
-
-            <select
-              value={batchStatusFilter}
-              onChange={(e: any) => setBatchStatusFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
-            >
-              <option value="all">All Statuses ({transferBatches.length})</option>
-              <option value="completed">✔ Approved / Completed ({totalApprovedBatchesCount})</option>
-              <option value="processing">⏳ Pending Verification ({totalPendingBatchesCount})</option>
-              <option value="rejected">✕ Rejected ({totalRejectedBatchesCount})</option>
-            </select>
-
-            {isBatchFilterActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBatchMethodFilter('all');
-                  setBatchStatusFilter('all');
-                  setBatchSearchTerm('');
-                }}
-                className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                title="Reset all batch filters"
-              >
-                <X className="w-3.5 h-3.5 text-amber-700" />
-                <span>Clear Filters ({filteredBatches.length}/{transferBatches.length})</span>
-              </button>
-            )}
-
-            {/* Direct Ledger Export Action Buttons (Excel & CSV) */}
-            <div className="flex items-center gap-1.5 pl-1 border-l border-slate-200">
-              <button
-                type="button"
-                onClick={() => handleExportBatches('xlsx')}
-                disabled={filteredBatches.length === 0}
-                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
-                title="Export Batches Ledger to Excel (.xlsx)"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Export Excel</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleExportBatches('csv')}
-                disabled={filteredBatches.length === 0}
-                className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
-                title="Export Batches Ledger to CSV"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" />
-                <span>CSV</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Color Guide Legend (Matches Financial Audit) */}
-        <div className="px-3 py-1 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-semibold text-slate-700 shadow-2xs">
-          <span className="font-bold flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-800">
-            <Tag className="w-3 h-3 text-amber-600" />
-            <span>Color Guide:</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-emerald-600"></span>
-            <span className="text-emerald-950 font-bold">Money In (Razorpay)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-teal-500 border border-teal-600"></span>
-            <span className="text-teal-950">Inter-Temple (ITT)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-sky-500 border border-sky-600"></span>
-            <span className="text-sky-950">Dept Transfer (IDT)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-orange-400 border border-orange-500"></span>
-            <span className="text-orange-950">Coupon / Discount</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-yellow-400 border border-yellow-500 animate-pulse"></span>
-            <span className="text-amber-950 font-bold">Verification Pending</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 border border-rose-600"></span>
-            <span className="text-rose-950">Rejected</span>
-          </span>
-        </div>
-
-        {/* Transactions & Batches Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          {filteredBatches.length === 0 ? (
-            <div className="text-center py-16 p-6">
-              <CreditCard className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-              <h3 className="text-sm font-bold text-slate-800">No Transactions Found</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                {batchSearchTerm || batchMethodFilter !== 'all' || batchStatusFilter !== 'all'
-                  ? 'Try adjusting your search query or filters.'
-                  : 'No payment transactions recorded for this camp yet.'}
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[10.5px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
-                  <tr>
-                    <th className="py-2 px-2.5">Date &amp; Time</th>
-                    <th className="py-2 px-2.5">Center &amp; Payer / POC</th>
-                    <th className="py-2 px-2.5 text-center">Attendees in Batch</th>
-                    <th className="py-2 px-2.5">Payment Method &amp; Ref</th>
-                    <th className="py-2 px-2.5">Amount Paid</th>
-                    <th className="py-2 px-2.5">Status</th>
-                    <th className="py-2 px-2.5 text-right">Audit &amp; Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredBatches.map((b) => {
-                    const isPending = b.status === 'processing';
-                    const isRejected = b.status === 'rejected';
-                    const isExpanded = expandedBatchId === b.key;
-
-                    // Compute distinct row shading & solid left accent bar (Rich & clearly visible)
-                    let rowBorderClass = '';
-                    if (isPending) {
-                      rowBorderClass = 'border-l-[6px] border-l-yellow-500 bg-yellow-100/90 hover:bg-yellow-200 text-slate-900 shadow-2xs';
-                    } else if (isRejected) {
-                      rowBorderClass = 'border-l-[6px] border-l-rose-600 bg-rose-100/85 hover:bg-rose-200 text-slate-900 shadow-2xs';
-                    } else if (b.isDiscountOrFree) {
-                      rowBorderClass = 'border-l-[6px] border-l-orange-500 bg-orange-100/80 hover:bg-orange-200 text-slate-900 shadow-2xs';
-                    } else if (b.isItt) {
-                      rowBorderClass = 'border-l-[6px] border-l-teal-600 bg-teal-100/75 hover:bg-teal-200 text-slate-900 shadow-2xs';
-                    } else if (b.isIdt) {
-                      rowBorderClass = 'border-l-[6px] border-l-sky-600 bg-sky-100/75 hover:bg-sky-200 text-slate-900 shadow-2xs';
-                    } else {
-                      // Razorpay / Standard Money in
-                      rowBorderClass = 'border-l-[6px] border-l-emerald-600 bg-emerald-100/75 hover:bg-emerald-200 text-slate-900 shadow-2xs';
-                    }
-
-                    const cleanPhone = (b.pocContact || '').replace(/[^0-9]/g, '').slice(-10);
-
-                    return (
-                      <React.Fragment key={b.key}>
-                        <tr className={`${rowBorderClass} transition-colors`}>
-                          {/* Date & Time */}
-                          <td className="py-2 px-2.5 whitespace-nowrap">
-                            <div className="font-bold text-slate-900 text-xs">
-                              {b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN', {
-                                day: '2-digit',
-                                month: 'short',
-                                year: 'numeric'
-                              }) : '—'}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-medium">
-                              {b.createdAt ? new Date(b.createdAt).toLocaleTimeString('en-IN', {
-                                hour: '2-digit',
-                                minute: '2-digit'
-                              }) : ''}
-                            </div>
-                            {b.transactionDate && (
-                              <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9.5px] font-semibold" title="Devotee Bank Transaction Date">
-                                <Calendar className="w-2.5 h-2.5 text-teal-600" />
-                                <span>Txn: {formatDisplayDate(b.transactionDate)}</span>
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Center & Payer / POC */}
-                          <td className="py-2 px-2.5">
-                            <div className="font-extrabold text-slate-900 text-xs leading-tight">
-                              {b.centerName}
-                            </div>
-                            <div className="text-[11px] text-slate-700 font-semibold flex items-center gap-1 mt-0.5">
-                              <span className="text-slate-400 font-normal">Payer / POC:</span>
-                              <span>{b.pocName}</span>
-                            </div>
-                            {b.pocContact && (
-                              <div className="flex items-center gap-1 text-[10px] font-mono font-bold text-amber-700 mt-0.5">
-                                <Phone className="w-2.5 h-2.5 text-amber-600 shrink-0" />
-                                <a href={`tel:${cleanPhone}`} className="hover:underline">
-                                  {b.pocContact}
-                                </a>
-                                {cleanPhone && (
-                                  <a
-                                    href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hare Krishna HG ${b.pocName}ji! Regarding your ${b.isRazorpay ? 'Razorpay' : (b.isItt ? 'ITT' : 'IDT')} batch payment for ${camp?.title || 'Camp'}:`)}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="ml-1 text-emerald-600 hover:text-emerald-800"
-                                    title="WhatsApp POC"
-                                  >
-                                    <MessageCircle className="w-3 h-3 text-emerald-600 inline" />
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Attendees in Batch */}
-                          <td className="py-2 px-2.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedBatchId(isExpanded ? null : b.key)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs cursor-pointer transition-colors shadow-2xs"
-                              title="Click to view all devotees in this batch"
-                            >
-                              <Users className="w-3 h-3 text-indigo-600" />
-                              <span>{b.attendeesCount} Active</span>
-                              {b.cancelledAttendeesCount > 0 && (
-                                <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 font-bold text-[9px]">
-                                  {b.cancelledAttendeesCount} cancelled
-                                </span>
-                              )}
-                              <ChevronRight className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
-                            </button>
-                            <span className="block text-[9.5px] text-slate-400 mt-0.5">
-                              {isExpanded ? 'Click to collapse' : 'Click to preview list'}
-                            </span>
-                          </td>
-
-                          {/* Payment Method & Ref */}
-                          <td className="py-2 px-2.5">
-                            {b.isRazorpay ? (
-                              <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-300 font-black text-[10.5px] uppercase tracking-wide">
-                                  <CreditCard className="w-3 h-3 text-emerald-700" />
-                                  <span>Razorpay</span>
-                                </span>
-                                <div className="text-[10.5px] font-mono font-bold text-slate-800 line-clamp-1 select-all" title={b.paymentId || b.transactionRef}>
-                                  Ref: <span className="text-slate-950 font-bold">{b.paymentId || b.transactionRef || 'Online'}</span>
-                                </div>
-                                {b.orderId && (
-                                  <div className="text-[10px] font-mono text-slate-500 line-clamp-1" title={b.orderId}>
-                                    Order: {b.orderId}
-                                  </div>
-                                )}
-                              </div>
-                            ) : b.isItt ? (
-                              <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-300 font-black text-[10.5px] uppercase tracking-wide">
-                                  <Landmark className="w-3 h-3 text-teal-700" />
-                                  <span>ITT Bank Transfer</span>
-                                </span>
-                                <div className="text-[10.5px] font-mono font-bold text-slate-800">
-                                  UTR: <span className="select-all text-slate-950">{b.transactionRef || 'Pending Ref'}</span>
-                                </div>
-                                {b.screenshotUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewScreenshotUrl(b.screenshotUrl || null)}
-                                    className="text-[10px] text-teal-700 hover:text-teal-900 font-bold underline inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <FileText className="w-2.5 h-2.5" />
-                                    <span>View Receipt Proof</span>
-                                  </button>
-                                )}
-                              </div>
-                            ) : b.isIdt ? (
-                              <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-300 font-black text-[10.5px] uppercase tracking-wide">
-                                  <Building2 className="w-3 h-3 text-sky-700" />
-                                  <span>IDT Dept Transfer</span>
-                                </span>
-                                <div className="text-[10.5px] font-semibold text-slate-800">
-                                  Project: <strong className="text-slate-950">{b.deductionSource || b.centerName}</strong>
-                                </div>
-                                {b.passcode && (
-                                  <div className="text-[10px] font-mono text-slate-500">
-                                    Code: <span className="font-bold text-slate-700">{b.passcode}</span>
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-300 font-black text-[10.5px] uppercase tracking-wide">
-                                  <Tag className="w-3 h-3 text-orange-700" />
-                                  <span>{b.paymentMethod}</span>
-                                </span>
-                                <div className="text-[10.5px] font-bold text-orange-950">
-                                  {b.couponCode ? `Coupon: ${b.couponCode}` : 'Complimentary / Role Waiver'}
-                                </div>
-                                {b.discountAmount > 0 && (
-                                  <div className="text-[10px] text-orange-700 font-semibold">
-                                    Subsidized: ₹{b.discountAmount.toLocaleString('en-IN')}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Amount Paid & Itemized Division */}
-                          <td className="py-2 px-2.5 whitespace-nowrap">
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-sm font-black text-slate-900 block">
-                                ₹{b.totalAmount.toLocaleString('en-IN')}
-                              </span>
-                              <span className="text-[10px] text-slate-500 font-bold">
-                                Camp Fee
-                              </span>
-                            </div>
-                            {b.isRazorpay && Boolean((b.gatewaySurcharge || 0) > 0) && (
-                              <div className="text-[10px] text-indigo-700 font-extrabold mt-0.5" title={`Total paid at Razorpay checkout: ₹${b.grossPaidAmount?.toLocaleString('en-IN')} (incl. ₹${b.gatewaySurcharge} gateway processing fee)`}>
-                                Paid: ₹{b.grossPaidAmount?.toLocaleString('en-IN')} <span className="font-medium text-slate-500">(incl. ₹{b.gatewaySurcharge} fee)</span>
-                              </div>
-                            )}
-                            {b.refundAmount > 0 ? (
-                              <span className="text-[9.5px] text-purple-700 font-bold block mt-0.5">
-                                Refunded: ₹{b.refundAmount.toLocaleString('en-IN')}
-                              </span>
-                            ) : b.cancelledAttendeesCount > 0 ? (
-                              <span className="text-[9.5px] text-rose-600 font-bold block mt-0.5">
-                                {b.cancelledAttendeesCount} cancelled
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-400 font-medium block mt-0.5">
-                                ₹{Math.round(b.totalAmount / (b.totalRegisteredCount || b.attendeesCount || 1)).toLocaleString('en-IN')} / devotee
-                              </span>
-                            )}
-                            <span className="text-[9px] text-slate-400 block mt-0.5">
-                              Meals: ₹{b.mealCost} | Stay: ₹{b.accCost}
-                              {Boolean(b.lateFee) && ` | Late: ₹${b.lateFee}`}
-                              {Boolean(b.entryCost) && ` | Kit: ₹${b.entryCost}`}
-                            </span>
-                          </td>
-
-                          {/* Status */}
-                          <td className="py-2 px-2.5 whitespace-nowrap">
-                            {isPending ? (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10.5px]">
-                                <Clock className="w-3 h-3 text-amber-600 animate-pulse" />
-                                <span>Pending Verification</span>
-                              </span>
-                            ) : isRejected ? (
-                              <div className="space-y-0.5">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10.5px]">
-                                  <XCircle className="w-3 h-3 text-rose-600" />
-                                  <span>Transfer Rejected</span>
-                                </span>
-                                {b.rejectionReason && (
-                                  <span className="block text-[9.5px] text-rose-600 max-w-[130px] truncate" title={b.rejectionReason}>
-                                    {b.rejectionReason}
-                                  </span>
-                                )}
-                              </div>
-                            ) : b.refundStatus === 'refunded' || (b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0 && b.refundAmount > 0) ? (
-                              <div className="space-y-0.5">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-300 font-bold text-[10.5px]">
-                                  <Undo2 className="w-3 h-3 text-purple-600" />
-                                  <span>Refunded (₹{b.refundAmount.toLocaleString('en-IN')})</span>
-                                </span>
-                                {b.verifiedBy && (
-                                  <span className="block text-[9px] text-slate-400" title={`Verified by ${b.verifiedBy}`}>
-                                    by {b.verifiedBy.split('@')[0]}
-                                  </span>
-                                )}
-                              </div>
-                            ) : b.refundStatus === 'pending' || (b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0) ? (
-                              <div className="space-y-0.5">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10.5px] animate-pulse">
-                                  <Undo2 className="w-3 h-3 text-rose-600" />
-                                  <span>Refund Pending</span>
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="space-y-0.5">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10.5px]">
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                  <span>Completed</span>
-                                </span>
-                                {b.verifiedBy && (
-                                  <span className="block text-[9px] text-slate-400" title={`Verified by ${b.verifiedBy}`}>
-                                    by {b.verifiedBy.split('@')[0]}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Audit & Action */}
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                            {isPending ? (
-                              <div className="inline-flex items-center gap-1.5">
+                        return (
+                          <tr key={reg.id} className={`${rowHighlightClass} transition-colors`}>
+                            {/* Participant */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                              <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span>{reg.participant_name}</span>
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenBatchVerifyModal(b)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
-                                  title="Approve all attendees in this batch at once"
-                                >
-                                  <CheckCircle className="w-3.5 h-3.5" />
-                                  <span>Verify &amp; Approve</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenBatchRejectModal(b)}
-                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs transition-colors cursor-pointer"
-                                  title="Reject batch"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setInspectingBatch(b)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
-                                title="Inspect transaction and devotee details"
-                              >
-                                <Eye className="w-3.5 h-3.5 text-slate-500" />
-                                <span>Inspect</span>
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-
-                        {/* Inline Expandable Attendees Sub-row */}
-                        {isExpanded && (
-                          <tr className="bg-slate-50/80 border-b border-slate-200">
-                            <td colSpan={7} className="p-3 sm:p-4">
-                              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
-                                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                                  <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                                    <Users className="w-3.5 h-3.5 text-indigo-600" />
-                                    <span>Devotees in this Transaction ({b.attendees.length})</span>
-                                  </span>
-                                  <span className="text-[11px] text-slate-500 font-medium">
-                                    Batch / Txn ID: <span className="font-mono">{b.batchId}</span>
-                                  </span>
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                                  {b.attendees.map((att: any, aIdx: number) => {
-                                    const isAttCancelled = Boolean(att.isCancelled);
-                                    return (
-                                      <div
-                                        key={att.id}
-                                        className={`p-2.5 rounded-lg text-xs flex items-center justify-between gap-2 border transition-all ${
-                                          isAttCancelled
-                                            ? 'bg-rose-50/90 border-rose-300 text-rose-900 shadow-2xs'
-                                            : 'bg-slate-50 border-slate-200/80 text-slate-900'
-                                        }`}
-                                      >
-                                        <div className="min-w-0">
-                                          <div className="font-bold truncate flex items-center gap-1.5">
-                                            <span className={`font-mono text-[10px] ${isAttCancelled ? 'text-rose-500' : 'text-slate-400'}`}>
-                                              {aIdx + 1}.
-                                            </span>
-                                            <span className={isAttCancelled ? 'text-rose-800 font-extrabold line-through decoration-rose-400' : 'text-slate-900 font-bold'}>
-                                              {att.name}
-                                            </span>
-                                            {isAttCancelled && (
-                                              <span className="px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider bg-rose-200 text-rose-800 border border-rose-300 shrink-0">
-                                                Cancelled
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className={`text-[10px] flex items-center gap-1 ${isAttCancelled ? 'text-rose-600' : 'text-slate-500'}`}>
-                                            <span>{att.track}</span>
-                                            {att.whatsapp && <span>• {att.whatsapp}</span>}
-                                          </div>
-                                        </div>
-                                        <div className="text-right shrink-0">
-                                          <span className={`font-black text-xs block ${isAttCancelled ? 'text-rose-700 line-through' : 'text-slate-800'}`}>
-                                            ₹{att.cost.toLocaleString('en-IN')}
-                                          </span>
-                                          {isAttCancelled && (
-                                            <span className="text-[9px] font-bold text-rose-600 block">Refunded</span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
+                                  onClick={() => setViewPassReg({
+                                    ...reg,
+                                    camp_title: camp?.title,
+                                    camp_venue: camp?.venue,
+                                    camp_start_date: camp?.start_date,
+                                    camp_end_date: camp?.end_date,
+                                    camp_meal_pricing: camp?.meal_pricing
                                   })}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-bold transition-colors cursor-pointer shadow-2xs"
+                                  title="View & Print Prasadam Pass with Meal Matrix and QR Code"
+                                >
+                                  <Ticket className="w-2.5 h-2.5 text-amber-700" />
+                                  <span>Pass &amp; QR</span>
+                                </button>
+                                {userAccess.isSuperAdmin && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenSuperAdminEdit(reg)}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-300 text-[9px] font-bold transition-all cursor-pointer shadow-2xs hover:scale-105"
+                                      title="Super Admin Emergency Edit: Modify devotee details, meal counts, arrival/departure dates, or fees"
+                                    >
+                                      <Edit2 className="w-2.5 h-2.5 text-purple-700" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenPassTransfer(reg)}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[9px] font-bold transition-all cursor-pointer shadow-2xs hover:scale-105"
+                                      title="Super Admin: Transfer pass, meals, and payment to another devotee or another camp"
+                                    >
+                                      <ArrowRightLeft className="w-2.5 h-2.5 text-indigo-700" />
+                                      <span>Transfer</span>
+                                    </button>
+                                  </>
+                                )}
+                                {reg.is_cancelled && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${isRefunded
+                                      ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                      : isRefundPending
+                                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                        : 'bg-rose-100 text-rose-900 border border-rose-300'
+                                      }`}
+                                  >
+                                    {isRefunded ? (
+                                      <>
+                                        <Undo2 className="w-2.5 h-2.5" />
+                                        <span>Refunded</span>
+                                      </>
+                                    ) : isRefundPending ? (
+                                      <>
+                                        <Clock className="w-2.5 h-2.5" />
+                                        <span>Refund Pending</span>
+                                      </>
+                                    ) : regRefundInfo.status === 'rejected' ? (
+                                      <span>Refund Rejected</span>
+                                    ) : (
+                                      <span>Cancelled</span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] sm:text-[11px] text-slate-400">
+                                {reg.gender} {reg.age ? `• ${reg.age} yrs` : ''}
+                              </div>
+                            </td>
+
+                            {/* Contact */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5">
+                              <div className="flex items-center gap-1 text-slate-800 font-medium">
+                                <Phone className="w-3 h-3 text-slate-400" />
+                                <span>{reg.whatsapp}</span>
+                              </div>
+                              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-400 truncate max-w-[140px]">
+                                <Mail className="w-3 h-3 text-slate-400" />
+                                <span title={reg.email}>{reg.email}</span>
+                              </div>
+                            </td>
+
+                            {/* Temple & VOICE */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-slate-700">
+                              <div className="font-semibold text-slate-900">{reg.voice_name || '—'}</div>
+                              <div className="text-[10px] sm:text-[11px] text-slate-400">{reg.parent_temple || '—'}</div>
+                            </td>
+
+                            {/* Counselor & Center POC */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-slate-700">
+                              <div className="font-semibold text-slate-900 leading-tight">{reg.counselor_name || '—'}</div>
+                              {(reg.poc_name || reg.poc_contact) && (
+                                <div className="mt-1 text-[10px] sm:text-[10.5px] leading-tight">
+                                  <div className="text-slate-500 font-medium truncate max-w-[130px]">
+                                    <span className="text-slate-400">POC: </span>
+                                    <span className="font-bold text-slate-800">{reg.poc_name || 'Coordinator'}</span>
+                                  </div>
+                                  {reg.poc_contact && (
+                                    <a
+                                      href={`tel:${reg.poc_contact.replace(/[^0-9+]/g, '')}`}
+                                      className="font-mono text-[9.5px] sm:text-[10px] font-bold text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-0.5 mt-0.5"
+                                      title={`Call POC: ${reg.poc_name || ''}`}
+                                    >
+                                      <Phone className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                      <span>{reg.poc_contact}</span>
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Camp Track */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5">
+                              <span className="inline-block px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap">
+                                {reg.camp_track}
+                              </span>
+                              <div className="text-[9px] sm:text-[10px] text-slate-400 mt-0.5">{reg.participant_type}</div>
+                            </td>
+
+                            {/* Meal Span */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] text-slate-600 whitespace-nowrap">
+                              <div className="font-semibold text-slate-800">
+                                <span className="text-slate-400 font-normal">Arr: </span>
+                                {formatParticipantMealDate(reg.first_meal_date, camp?.start_date, camp?.meal_pricing)}
+                                <span className="text-slate-500 font-normal"> ({reg.first_meal_type})</span>
+                              </div>
+                              <div className="font-semibold text-slate-800">
+                                <span className="text-slate-400 font-normal">Dep: </span>
+                                {formatParticipantMealDate(reg.last_meal_date, camp?.start_date, camp?.meal_pricing)}
+                                <span className="text-slate-500 font-normal"> ({reg.last_meal_type})</span>
+                              </div>
+                            </td>
+
+                            {/* Accommodation */}
+                            <td className="py-2 px-1.5 sm:py-2.5 sm:px-2 text-center">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] font-bold ${reg.accommodation === 'Yes'
+                                  ? 'bg-blue-50 text-blue-700'
+                                  : 'bg-slate-100 text-slate-500'
+                                  }`}
+                              >
+                                {reg.accommodation}
+                              </span>
+                            </td>
+
+                            {/* Payment & Proof: Compact, attractive 2-line layout */}
+                            <td className="py-2 px-2 sm:py-2.5 sm:px-2.5 whitespace-nowrap">
+                              <div className="flex flex-col items-start gap-1">
+                                {/* Top Line: Method badge */}
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-black uppercase tracking-wide ${isItt
+                                    ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                                    : reg.payment_method === 'RAZORPAY'
+                                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                      : reg.payment_method === 'IDT'
+                                        ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                        : reg.payment_method === 'COUPON'
+                                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                          : reg.payment_method === 'ROLE_WAIVER'
+                                            ? 'bg-purple-50 text-purple-800 border border-purple-200'
+                                            : 'bg-slate-50 text-slate-800 border border-slate-200'
+                                    }`}
+                                >
+                                  {isItt && <Landmark className="w-3 h-3 text-teal-700 shrink-0" />}
+                                  {reg.payment_method === 'RAZORPAY' && <CreditCard className="w-3 h-3 text-indigo-600 shrink-0" />}
+                                  {reg.payment_method === 'IDT' && <ShieldCheck className="w-3 h-3 text-amber-600 shrink-0" />}
+                                  {reg.payment_method === 'COUPON' && <Tag className="w-3 h-3 text-emerald-600 shrink-0" />}
+                                  <span>{isItt ? 'Inter-Temple' : reg.payment_method}</span>
+                                </span>
+
+                                {/* Bottom Line: Date & Quick Actions */}
+                                <div className="flex items-center gap-1.5 text-[10px]">
+                                  {(reg.transaction_date || reg.payment_date) && (
+                                    <span className="inline-flex items-center gap-0.5 text-slate-500 font-mono font-medium" title={`Payment Date: ${formatDisplayDate(reg.transaction_date || reg.payment_date)}`}>
+                                      <Calendar className="w-2.5 h-2.5 text-slate-400" />
+                                      <span>{formatDisplayDate(reg.transaction_date || reg.payment_date)}</span>
+                                    </span>
+                                  )}
+
+                                  {isItt || reg.payment_method === 'IDT' ? (
+                                    isProcessing ? (
+                                      (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenVerifyModal(reg)}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-[9.5px] transition-colors cursor-pointer shadow-2xs"
+                                          title="Click to cross-verify & approve"
+                                        >
+                                          <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" />
+                                          <span>Verify</span>
+                                        </button>
+                                      ) : (
+                                        <span className="text-amber-700 font-bold text-[9.5px] flex items-center gap-0.5">
+                                          <Clock className="w-2.5 h-2.5 text-amber-600" />
+                                          <span>Pending</span>
+                                        </span>
+                                      )
+                                    ) : reg.payment_status === 'rejected' ? (
+                                      <span className="text-rose-600 font-bold text-[9.5px] flex items-center gap-0.5">
+                                        <XCircle className="w-2.5 h-2.5" />
+                                        <span>Rejected</span>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setViewDetailsReg(reg)}
+                                        className="inline-flex items-center gap-0.5 text-teal-700 hover:text-teal-900 hover:underline font-bold text-[10px] cursor-pointer"
+                                        title="View transfer details & receipt"
+                                      >
+                                        <Eye className="w-2.5 h-2.5" />
+                                        <span>Details</span>
+                                      </button>
+                                    )
+                                  ) : couponLabel ? (
+                                    <span className="text-[9.5px] text-emerald-800 font-bold truncate max-w-[100px]" title={couponLabel}>
+                                      🎟️ {couponLabel}
+                                    </span>
+                                  ) : null}
                                 </div>
                               </div>
                             </td>
+
+                            {/* Fee & Status: Sleek, compact & fully visible */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-right whitespace-nowrap">
+                              {Boolean(reg.is_waiting_list && !reg.waiting_list_approved_at) ? (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1.5 rounded-xl bg-indigo-50/90 border border-indigo-300 shadow-2xs">
+                                  <span className="text-xs font-black text-indigo-950">
+                                    ₹{paidAmount.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="text-[9.5px] text-indigo-800 font-extrabold flex items-center gap-1 mt-0.5">
+                                    <Clock className="w-2.5 h-2.5 text-indigo-600" /> Waiting List
+                                  </span>
+                                  {reg.hotel_name && (
+                                    <span className="text-[9px] text-slate-500 font-semibold max-w-[130px] truncate">
+                                      {reg.hotel_name}
+                                    </span>
+                                  )}
+                                  <div className="flex items-center gap-1 mt-1">
+                                    {reg.hotel_receipt_url && (
+                                      <a
+                                        href={reg.hotel_receipt_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-1.5 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 text-[9px] font-bold inline-flex items-center gap-0.5 hover:bg-indigo-100 shadow-2xs"
+                                        title="View Hotel Booking Receipt"
+                                      >
+                                        <Eye className="w-2.5 h-2.5" />
+                                        <span>Receipt</span>
+                                      </a>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => reg.id && handleOpenApproveWaitingListModal(reg.id)}
+                                      className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-extrabold flex items-center gap-0.5 shadow-2xs cursor-pointer"
+                                      title="Approve accommodation & release pass to devotee"
+                                    >
+                                      <CheckCircle className="w-2.5 h-2.5" />
+                                      <span>Approve Pass</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : isProcessing ? (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-amber-50/90 border border-amber-300 shadow-2xs">
+                                  <span className="text-xs font-black text-amber-950">
+                                    ₹{pendingAmount.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="text-[9.5px] text-amber-800 font-bold flex items-center gap-1 mt-0.5">
+                                    <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" /> Pending Approval
+                                  </span>
+                                </div>
+                              ) : reg.payment_status === 'rejected' ? (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-300 shadow-2xs" title={reg.cancellation_reason || 'Rejected by Admin'}>
+                                  <span className="text-xs font-semibold text-slate-400 line-through">
+                                    ₹{grossCost.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider mt-0.5">
+                                    <XCircle className="w-2.5 h-2.5" /> Rejected
+                                  </span>
+                                </div>
+                              ) : reg.is_cancelled ? (
+                                isRefunded ? (
+                                  <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-purple-50 border border-purple-200 shadow-2xs">
+                                    <div className="text-xs font-black text-purple-900">
+                                      ₹{paidAmount.toLocaleString('en-IN')}
+                                    </div>
+                                    <span className="inline-flex items-center gap-1 text-[9.5px] text-purple-800 font-bold mt-0.5">
+                                      <Undo2 className="w-2.5 h-2.5 text-purple-600" /> Refunded: ₹{regRefundInfo.amount.toLocaleString('en-IN')}
+                                    </span>
+                                    {paidAmount > regRefundInfo.amount && (
+                                      <span className="text-[8.5px] text-purple-700 font-semibold mt-0.5">
+                                        ₹{(paidAmount - regRefundInfo.amount).toLocaleString('en-IN')} Retained (Fee)
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : isRefundPending ? (
+                                  <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-300 shadow-2xs">
+                                    <div className="text-xs font-black text-amber-900">
+                                      ₹{paidAmount.toLocaleString('en-IN')}
+                                    </div>
+                                    <span className="inline-flex items-center gap-1 text-[9.5px] text-amber-800 font-bold mt-0.5">
+                                      <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" /> Refund Pending
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 shadow-2xs">
+                                    <span className="text-xs font-black text-rose-900">
+                                      ₹{paidAmount.toLocaleString('en-IN')}
+                                    </span>
+                                    <span className="text-[9.5px] text-rose-700 font-bold mt-0.5">
+                                      Cancelled (Non-refundable)
+                                    </span>
+                                  </div>
+                                )
+                              ) : isFreeMethod ? (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200 shadow-2xs">
+                                  <span className="text-xs font-black text-slate-800">
+                                    ₹0
+                                  </span>
+                                  <span className="text-[9.5px] text-purple-700 font-bold mt-0.5">
+                                    Waived
+                                  </span>
+                                </div>
+                              ) : discount > 0 ? (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 shadow-2xs">
+                                  <span className="text-xs font-black text-teal-950">
+                                    ₹{netReceived.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="text-[9.5px] text-teal-700 font-bold flex items-center gap-1 mt-0.5">
+                                    <CheckCircle2 className="w-2.5 h-2.5 text-teal-600" /> Full (-₹{discount})
+                                  </span>
+                                  {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
+                                    const surchargePct = Number(
+                                      camp?.payment_config?.surcharge_percent ??
+                                      (camp as any)?.online_payment_surcharge_percent ??
+                                      0
+                                    );
+                                    const gatewayFee = Math.round(netReceived * (surchargePct / 100));
+                                    const totalPaid = netReceived + gatewayFee;
+                                    return gatewayFee > 0 ? (
+                                      <span className="text-[8.5px] text-indigo-700 font-extrabold mt-0.5" title={`Gross paid at Razorpay: ₹${totalPaid} (incl. ₹${gatewayFee} gateway fee)`}>
+                                        Paid: ₹{totalPaid.toLocaleString('en-IN')} (incl. fee)
+                                      </span>
+                                    ) : null;
+                                  })()}
+                                </div>
+                              ) : (
+                                <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-emerald-50/90 border border-emerald-300/90 shadow-2xs">
+                                  <span className="text-xs font-black text-emerald-900">
+                                    ₹{netReceived.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="text-[9.5px] text-emerald-700 font-bold flex items-center gap-1 mt-0.5">
+                                    <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" /> Received in Full
+                                  </span>
+                                  {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
+                                    const surchargePct = Number(
+                                      camp?.payment_config?.surcharge_percent ??
+                                      (camp as any)?.online_payment_surcharge_percent ??
+                                      0
+                                    );
+                                    const gatewayFee = Math.round(netReceived * (surchargePct / 100));
+                                    const totalPaid = netReceived + gatewayFee;
+                                    return gatewayFee > 0 ? (
+                                      <span className="text-[8.5px] text-indigo-700 font-extrabold mt-0.5" title={`Gross paid at Razorpay: ₹${totalPaid} (incl. ₹${gatewayFee} gateway processing fee)`}>
+                                        Paid: ₹{totalPaid.toLocaleString('en-IN')} (incl. fee)
+                                      </span>
+                                    ) : null;
+                                  })()}
+                                </div>
+                              )}
+                            </td>
                           </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-    )}
-  </div>
-
-  {/* BATCH VERIFY & APPROVE MODAL */}
-  {verifyingBatch && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold shrink-0">
-              <CheckCircle className="w-5 h-5 text-emerald-600" />
-            </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-black text-slate-900">
-                Verify &amp; Approve Transfer Batch
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                {verifyingBatch.cancelledAttendeesCount > 0
-                  ? `Approving will mark ${verifyingBatch.activeAttendeesCount || verifyingBatch.attendeesCount} active devotees as confirmed. ${verifyingBatch.cancelledAttendeesCount} cancelled devotees will remain cancelled.`
-                  : `Approving this batch will mark all ${verifyingBatch.attendeesCount} devotees as paid & confirmed.`}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setVerifyingBatch(null)}
-            className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Batch Overview Card */}
-        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500 font-medium">Center &amp; Temple:</span>
-            <span className="font-bold text-slate-900">{verifyingBatch.centerName} ({verifyingBatch.parentTemple || 'NVCC'})</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500 font-medium">Payer / POC:</span>
-            <span className="font-bold text-slate-900">{verifyingBatch.pocName} ({verifyingBatch.pocContact})</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500 font-medium">Payment Mode:</span>
-            <span className="font-bold text-teal-800">{verifyingBatch.isItt ? 'Inter-Temple Transfer (ITT)' : 'Inter-Department Transfer (IDT)'}</span>
-          </div>
-          {verifyingBatch.isIdt && verifyingBatch.deductionSource && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 font-medium">Project Name (SERP):</span>
-              <span className="font-bold text-sky-900">{verifyingBatch.deductionSource}</span>
-            </div>
-          )}
-          {verifyingBatch.transactionDate && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 font-medium">Devotee Transfer Date:</span>
-              <span className="font-mono font-bold text-slate-900">{formatDisplayDate(verifyingBatch.transactionDate)}</span>
-            </div>
-          )}
-          <div className="flex items-center justify-between pt-1 border-t border-slate-200 font-extrabold text-sm">
-            <span className="text-slate-800">Total Batch Amount:</span>
-            <div className="text-right">
-              <span className="text-emerald-700 font-black">₹{verifyingBatch.totalAmount.toLocaleString('en-IN')}</span>
-              <span className="text-xs text-slate-600 font-bold ml-1.5">
-                ({verifyingBatch.activeAttendeesCount ?? verifyingBatch.attendeesCount} Active)
-              </span>
-              {verifyingBatch.cancelledAttendeesCount > 0 && (
-                <span className="block text-[10px] text-rose-600 font-bold">
-                  {verifyingBatch.cancelledAttendeesCount} devotee(s) cancelled pre-transfer (excluded)
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Devotees preview in modal */}
-        <div className="space-y-1">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Devotees Included in Batch:</span>
-          <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2 bg-slate-50/50 space-y-1 text-xs">
-            {verifyingBatch.attendees.map((att: any, i: number) => {
-              if (att.isCancelled) {
-                return (
-                  <div key={att.id} className="flex items-center justify-between text-xs py-1 px-1.5 rounded bg-rose-50/70 border border-rose-200/60 text-slate-400">
-                    <span className="line-through flex items-center gap-1.5 truncate">
-                      <span>{i + 1}. {att.name} ({att.track})</span>
-                      <span className="no-underline px-1 py-0.2 rounded bg-rose-100 text-rose-700 font-bold text-[9px] shrink-0">
-                        Cancelled (Pre-IDT)
-                      </span>
-                    </span>
-                    <span className="line-through font-mono text-[11px] text-rose-400 shrink-0">
-                      ₹{att.cost.toLocaleString('en-IN')}
-                    </span>
-                  </div>
-                );
-              }
-              return (
-                <div key={att.id} className="flex items-center justify-between text-slate-700 py-0.5 px-1">
-                  <span>{i + 1}. {att.name} ({att.track})</span>
-                  <span className="font-bold font-mono text-emerald-800">₹{att.cost.toLocaleString('en-IN')}</span>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              );
-            })}
-          </div>
-        </div>
 
-        {/* Devotee Uploaded Receipt Proof */}
-        {verifyingBatch.screenshotUrl ? (
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
-                <ImageIcon className="w-3.5 h-3.5 text-teal-600" />
-                <span>Devotee Uploaded Receipt Proof</span>
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPreviewScreenshotUrl(verifyingBatch.screenshotUrl)}
-                  className="text-teal-700 hover:text-teal-900 inline-flex items-center gap-1 font-bold text-[11px] cursor-pointer"
-                >
-                  <Eye className="w-3 h-3" />
-                  <span>View Full Size</span>
-                </button>
-                <span className="text-slate-300">|</span>
-                <a
-                  href={verifyingBatch.screenshotUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 font-semibold text-[11px]"
-                >
-                  <span>Open Original</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-            <div
-              onClick={() => setPreviewScreenshotUrl(verifyingBatch.screenshotUrl)}
-              className="border border-slate-200 hover:border-teal-400 rounded-2xl p-2 bg-slate-50 text-center cursor-pointer transition-colors group relative"
-              title="Click to view full size"
-            >
-              <img
-                src={verifyingBatch.screenshotUrl}
-                alt="Receipt Screenshot Proof"
-                referrerPolicy="no-referrer"
-                className="max-h-48 mx-auto rounded-xl object-contain shadow-xs border border-slate-200 group-hover:opacity-95"
-              />
-              <div className="mt-1 text-[10px] text-slate-400 group-hover:text-teal-700 font-medium flex items-center justify-center gap-1">
-                <Eye className="w-2.5 h-2.5" /> Click image to enlarge
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="p-2.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-center text-xs text-slate-500">
-            No payment receipt proof image uploaded for this batch.
-          </div>
-        )}
-
-        {/* Form Inputs */}
-        <form onSubmit={handleApproveBatch} className="space-y-3">
-          {batchVerifyError && (
-            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-              {batchVerifyError}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {verifyingBatch.isItt ? 'Bank UTR / Transaction Reference ID *' : 'IDT Verification Reference ID *'}
-            </label>
-            <input
-              type="text"
-              required
-              value={batchVerifyTxnId}
-              onChange={(e) => setBatchVerifyTxnId(e.target.value)}
-              placeholder="e.g. UTR1234567890 or IDT-GGD-OCT"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              Payment Received Date *
-            </label>
-            <input
-              type="date"
-              required
-              value={batchVerifyDate}
-              onChange={(e) => setBatchVerifyDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              Verification Remarks (Optional)
-            </label>
-            <input
-              type="text"
-              value={batchVerifyRemarks}
-              onChange={(e) => setBatchVerifyRemarks(e.target.value)}
-              placeholder="e.g. Verified with NVCC Temple Accounts / Approved by Project Manager"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setVerifyingBatch(null)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isApprovingBatch || (verifyingBatch.activeAttendeesCount !== undefined && verifyingBatch.activeAttendeesCount === 0)}
-              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {isApprovingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
-              <span>
-                {isApprovingBatch
-                  ? 'Approving...'
-                  : verifyingBatch.cancelledAttendeesCount > 0
-                  ? `Approve Active (${verifyingBatch.activeAttendeesCount || verifyingBatch.attendeesCount} Devotees)`
-                  : `Approve All (${verifyingBatch.attendeesCount} Devotees)`}
-              </span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )}
-
-  {/* BATCH REJECT MODAL */}
-  {rejectingBatch && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-3">
-        <h3 className="text-sm font-black text-rose-900 flex items-center gap-1.5">
-          <AlertTriangle className="w-4 h-4 text-rose-600" />
-          Reject Transfer Batch
-        </h3>
-        <p className="text-xs text-slate-600">
-          Rejecting this batch will reject all {rejectingBatch.attendeesCount} devotees registered under this transfer.
-        </p>
-        <form onSubmit={handleRejectBatch} className="space-y-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Reason for Rejection *</label>
-            <textarea
-              required
-              rows={3}
-              value={batchRejectReason}
-              onChange={(e) => setBatchRejectReason(e.target.value)}
-              placeholder="e.g. Bank UTR not found in bank statement / Invalid IDT deduction source"
-              className="w-full p-2.5 rounded-xl border border-slate-300 text-xs outline-none focus:border-rose-500"
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setRejectingBatch(null)}
-              className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isRejectingBatch}
-              className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
-            >
-              {isRejectingBatch ? 'Rejecting...' : 'Confirm Rejection'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )}
-
-  {/* BATCH INSPECT MODAL */}
-  {inspectingBatch && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 space-y-4 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center font-bold">
-              <Landmark className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-black text-slate-900">Batch Transaction Inspection</h3>
-              <p className="text-[10.5px] text-slate-500">Full audit details for this transfer submission</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setInspectingBatch(null)}
-            className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500">Center:</span>
-            <span className="font-bold text-slate-900">{inspectingBatch.centerName}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500">POC:</span>
-            <span className="font-bold text-slate-900">{inspectingBatch.pocName} ({inspectingBatch.pocContact})</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500">Method:</span>
-            <span className="font-bold text-slate-900">
-              {inspectingBatch.isRazorpay
-                ? 'Razorpay Online Gateway'
-                : inspectingBatch.isItt
-                ? 'Inter-Temple Transfer (ITT)'
-                : inspectingBatch.isIdt
-                ? 'IDT Dept Transfer'
-                : (inspectingBatch.paymentMethod || 'Other')}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-500">
-              {inspectingBatch.isRazorpay ? 'Razorpay Payment ID:' : 'Reference / UTR:'}
-            </span>
-            <span className="font-mono font-bold text-slate-900 select-all">
-              {inspectingBatch.paymentId || inspectingBatch.transactionRef || '—'}
-            </span>
-          </div>
-          {inspectingBatch.orderId && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Razorpay Order ID:</span>
-              <span className="font-mono text-slate-700 select-all">{inspectingBatch.orderId}</span>
-            </div>
-          )}
-          {inspectingBatch.couponCode && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Coupon / Waiver Code:</span>
-              <span className="font-bold text-orange-800">{inspectingBatch.couponCode}</span>
-            </div>
-          )}
-          {inspectingBatch.deductionSource && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Project Name (as per SERP):</span>
-              <span className="font-bold text-sky-900">{inspectingBatch.deductionSource}</span>
-            </div>
-          )}
-          {inspectingBatch.passcode && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">IDT Passcode:</span>
-              <span className="font-mono text-slate-700">{inspectingBatch.passcode}</span>
-            </div>
-          )}
-          {inspectingBatch.transactionDate && (
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Transaction Date:</span>
-              <span className="font-mono font-bold text-slate-900">{formatDisplayDate(inspectingBatch.transactionDate)}</span>
-            </div>
-          )}
-          <div className="flex items-center justify-between pt-1 border-t border-slate-200 font-extrabold text-sm">
-            <span className="text-slate-800">Total Paid:</span>
-            <span className="text-emerald-700">₹{inspectingBatch.totalAmount.toLocaleString('en-IN')}</span>
-          </div>
-        </div>
-
-        {inspectingBatch.screenshotUrl && (
-          <div className="space-y-1">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Receipt Proof:</span>
-            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-900 flex justify-center">
-              <img src={inspectingBatch.screenshotUrl} alt="Receipt proof" className="max-h-60 object-contain" />
-            </div>
-          </div>
-        )}
-
-        <div className="space-y-1">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Devotees ({inspectingBatch.attendees.length}):</span>
-          <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2 bg-slate-50/50 space-y-1 text-xs">
-            {inspectingBatch.attendees.map((att: any, i: number) => (
-              <div key={att.id} className="flex items-center justify-between text-slate-700">
-                <span>{i + 1}. {att.name} ({att.track})</span>
-                <span className="font-mono font-bold">₹{att.cost.toLocaleString('en-IN')}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex justify-end pt-2 border-t border-slate-100">
-          <button
-            type="button"
-            onClick={() => setInspectingBatch(null)}
-            className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
-          >
-            Close Inspection
-          </button>
-        </div>
-      </div>
-    </div>
-  )}
-
-  {/* RECORD REFUND PAYOUT MODAL: Compact on Mobile */}
-  {payoutModal.isOpen && payoutModal.refund && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md w-full p-3.5 sm:p-5 shadow-2xl border border-slate-200 space-y-2.5 sm:space-y-3.5 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-2 sm:pb-2.5 border-b border-slate-100">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold shrink-0">
-              <Banknote className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-xs sm:text-sm font-black text-slate-900 truncate">
-                {payoutModal.actionType === 'refund' ? 'Record Devotee Refund Payout' : 'Reject Refund Request'}
-              </h3>
-              <p className="text-[9.5px] sm:text-[11px] text-slate-500 truncate">
-                Confirm payout transfer details for complete transparency
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPayoutModal(prev => ({ ...prev, isOpen: false }))}
-            className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {payoutModal.error && (
-          <div className="p-2 sm:p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-[11px] sm:text-xs rounded-lg sm:rounded-xl flex items-center gap-2">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
-            <span>{payoutModal.error}</span>
-          </div>
-        )}
-
-        {/* Devotee & Payout Summary Card: Compact */}
-        <div className="p-2.5 sm:p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-1.5 text-[11px] sm:text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-600">Devotee (POC):</span>
-            <span className="font-bold text-slate-900 truncate max-w-[200px]">{payoutModal.refund.poc_name} ({payoutModal.refund.poc_contact})</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-600">Calculated Refund Amount:</span>
-            <span className="text-sm sm:text-base font-black text-emerald-700">₹{Number(payoutModal.refund.refund_amount).toLocaleString('en-IN')}</span>
-          </div>
-          <div className="pt-1.5 border-t border-amber-200/60 flex items-start justify-between">
-            <span className="text-slate-600">Transfer Target:</span>
-            <div className="text-right">
-              {payoutModal.refund.payout_type === 'UPI' ? (
-                <span className="font-mono font-bold text-slate-900">{payoutModal.refund.upi_id}</span>
-              ) : (
-                <div>
-                  <div className="font-mono font-bold text-slate-900">{payoutModal.refund.account_number}</div>
-                  <div className="text-[9.5px] sm:text-[10px] text-slate-500">IFSC: {payoutModal.refund.ifsc_code} &bull; {payoutModal.refund.account_name}</div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Original Payment Information Card */}
-        {(() => {
-          const origPay = getRefundOriginalPayment(payoutModal.refund);
-          return (
-            <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2 text-[11px] sm:text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600 font-medium">Original Payment Method:</span>
-                <div>
-                  {origPay.isIdt ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px] sm:text-[11px]">
-                      <Building2 className="w-3.5 h-3.5 text-amber-700" />
-                      <span>IDT (Inter-Department)</span>
+                {/* Pagination Controls Bar (10 - 20 - 50 - 100 - All) */}
+                <div className="p-4 border-t border-slate-200/80 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 font-medium">
+                  <div className="flex items-center gap-4">
+                    <span>
+                      Showing <strong className="text-slate-900">{totalFilteredCount === 0 ? 0 : startIndex + 1}</strong> to{' '}
+                      <strong className="text-slate-900">{endIndex}</strong> of{' '}
+                      <strong className="text-slate-900">{totalFilteredCount}</strong> devotees
                     </span>
-                  ) : origPay.isItt ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300 font-bold text-[10px] sm:text-[11px]">
-                      <Landmark className="w-3.5 h-3.5 text-indigo-700" />
-                      <span>ITT (Inter-Temple Transfer)</span>
-                    </span>
-                  ) : origPay.isRazorpay ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 font-bold text-[10px] sm:text-[11px]">
-                      <CreditCard className="w-3.5 h-3.5 text-blue-700" />
-                      <span>Razorpay Online Gateway</span>
-                    </span>
-                  ) : origPay.isCash ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-[10px] sm:text-[11px]">
-                      <Banknote className="w-3.5 h-3.5 text-emerald-700" />
-                      <span>Cash Payment</span>
-                    </span>
-                  ) : origPay.isCoupon ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300 font-bold text-[10px] sm:text-[11px]">
-                      <Tag className="w-3.5 h-3.5 text-purple-700" />
-                      <span>Coupon / Role Waiver</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-800 font-bold text-[10px] sm:text-[11px]">
-                      <span>{origPay.rawMethod || 'Standard Payment'}</span>
-                    </span>
-                  )}
-                </div>
-              </div>
 
-              {/* IDT Specific Details */}
-              {origPay.isIdt && (
-                <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-amber-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-amber-200/60">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Project Name (as per SERP):</span>
-                    <span className="font-bold text-slate-900 bg-amber-100/60 px-2 py-0.5 rounded border border-amber-300/80">{origPay.deductionSource || '—'}</span>
-                  </div>
-                  {origPay.voiceName && (
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-slate-500">Deduction Center:</span>
-                      <span className="font-bold text-slate-800">{origPay.voiceName}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-500 text-[11px]">Rows:</span>
+                      <select
+                        value={pageSize}
+                        onChange={(e) => setPageSize(Number(e.target.value))}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-bold shadow-2xs outline-none cursor-pointer hover:border-amber-400 focus:border-amber-500"
+                      >
+                        <option value={10}>10</option>
+                        <option value={20}>20</option>
+                        <option value={50}>50</option>
+                        <option value={100}>100</option>
+                        <option value={-1}>All</option>
+                      </select>
                     </div>
-                  )}
-                  {origPay.passcode && (
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-600">IDT Passcode Used:</span>
-                      <span className="font-mono font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded border border-amber-300 flex items-center gap-1 text-[11px]">
-                        <KeyRound className="w-3 h-3 text-amber-700" />
-                        {origPay.passcode}
-                      </span>
-                    </div>
-                  )}
-                  {origPay.parentTemple && (
-                    <div className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span>Assigned Temple:</span>
-                      <span className="font-medium text-slate-700">{origPay.parentTemple}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* ITT Specific Details */}
-              {origPay.isItt && (
-                <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-indigo-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-indigo-200/60">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Devotee Bank UTR / Ref:</span>
-                    <span className="font-mono font-bold text-slate-900 select-all">{origPay.txnRef || '—'}</span>
                   </div>
-                  {origPay.screenshotUrl && (
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-600">Transfer Receipt Proof:</span>
+
+                  {/* Page Navigator */}
+                  {totalPages > 1 && pageSize !== -1 && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
-                        className="text-indigo-600 hover:text-indigo-800 font-bold underline inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                        disabled={safeCurrentPage <= 1}
+                        onClick={() => setCurrentPage(1)}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
+                        title="First Page"
                       >
-                        <FileText className="w-3 h-3" />
-                        View Proof Image
+                        <ChevronsLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeCurrentPage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
+                        title="Previous Page"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      <div className="flex items-center gap-1 px-1">
+                        {Array.from({ length: totalPages }, (_, i) => i + 1)
+                          .filter((p) => p === 1 || p === totalPages || Math.abs(p - safeCurrentPage) <= 1)
+                          .map((p, idx, arr) => {
+                            const prev = arr[idx - 1];
+                            return (
+                              <React.Fragment key={p}>
+                                {prev && p - prev > 1 && (
+                                  <span className="px-1 text-slate-400">...</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setCurrentPage(p)}
+                                  className={`w-7 h-7 rounded-lg text-xs font-bold transition-all cursor-pointer ${safeCurrentPage === p
+                                    ? 'bg-amber-600 text-white shadow-xs'
+                                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                >
+                                  {p}
+                                </button>
+                              </React.Fragment>
+                            );
+                          })}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={safeCurrentPage >= totalPages}
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
+                        title="Next Page"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeCurrentPage >= totalPages}
+                        onClick={() => setCurrentPage(totalPages)}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 cursor-pointer"
+                        title="Last Page"
+                      >
+                        <ChevronsRight className="w-4 h-4" />
                       </button>
                     </div>
                   )}
                 </div>
-              )}
+              </div>
+            )}
+          </>
+        )}
 
-              {/* Razorpay Specific Details */}
-              {origPay.isRazorpay && (
-                <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-blue-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-blue-200/60">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Razorpay Payment ID:</span>
-                    <span className="font-mono font-bold text-slate-900 select-all">{origPay.paymentId || '—'}</span>
-                  </div>
-                  {origPay.orderId && (
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-600">Order ID:</span>
-                      <span className="font-mono text-slate-700 select-all">{origPay.orderId}</span>
-                    </div>
-                  )}
-                </div>
-              )}
+        {/* VIEW 2: REFUND REQUESTS: Compact on Mobile */}
+        {activeView === 'refunds' && (userAccess.isSuperAdmin || userAccess.canRefunds) && (
+          <div className="space-y-3.5 sm:space-y-5 animate-in fade-in duration-200">
+            {/* Refund Metrics: Compact on Mobile */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5">
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-xs">
+                <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Total Refund Requests
+                </span>
+                <span className="text-lg sm:text-2xl font-black text-slate-900 mt-0.5 sm:mt-1 block">
+                  {refundRequests.length}
+                </span>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">
+                  {completedRefundsCount} Transferred • {pendingRefundsCount} Pending
+                </span>
+              </div>
 
-              {/* Coupon / Waiver Specific Details */}
-              {origPay.couponCode && (
-                <div className="pt-1.5 border-t border-slate-200/70 flex items-center justify-between">
-                  <span className="text-slate-600">Coupon Code:</span>
-                  <span className="font-mono font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">{origPay.couponCode}</span>
-                </div>
-              )}
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-amber-50/50 border border-amber-200/80 shadow-xs">
+                <span className="text-[9px] sm:text-[10px] font-bold text-amber-800 uppercase tracking-wider block flex items-center gap-1">
+                  <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">Pending Payout</span>
+                </span>
+                <span className="text-lg sm:text-2xl font-black text-amber-700 mt-0.5 sm:mt-1 block">
+                  ₹{pendingRefundAmount.toLocaleString('en-IN')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] text-amber-800 font-semibold block truncate">
+                  {pendingRefundsCount} Devotee(s) awaiting
+                </span>
+              </div>
 
-              <div className="pt-1 border-t border-slate-200/60 flex items-center justify-between text-[10.5px] text-slate-500">
-                <span>Original Total Fee Paid:</span>
-                <span className="font-bold text-slate-800">₹{Number(payoutModal.refund.original_total_amount || 0).toLocaleString('en-IN')}</span>
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-emerald-50/50 border border-emerald-200/80 shadow-xs">
+                <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider block flex items-center gap-1">
+                  <CheckCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />
+                  <span className="truncate">Refunded / Paid</span>
+                </span>
+                <span className="text-lg sm:text-2xl font-black text-emerald-700 mt-0.5 sm:mt-1 block">
+                  ₹{completedRefundAmount.toLocaleString('en-IN')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] text-emerald-800 font-semibold block truncate">
+                  {completedRefundsCount} Payout(s) transferred
+                </span>
+              </div>
+
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-xs">
+                <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
+                  <Banknote className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">Policy Calculation</span>
+                </span>
+                <p className="text-[9px] sm:text-[10px] text-slate-500 mt-1 leading-snug line-clamp-2 sm:line-clamp-none">
+                  Computed on base fee, meals &amp; accommodation. Gateway fees (2%) are non-refundable.
+                </p>
               </div>
             </div>
-          );
-        })()}
 
-        <form onSubmit={handleProcessPayout} className="space-y-2.5 sm:space-y-3">
-          {payoutModal.actionType === 'refund' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
+            {/* Search & Status Filter: Compact on Mobile */}
+            <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row gap-2 sm:gap-3 items-center justify-between">
+              <div className="relative flex-1 w-full">
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={refundSearchTerm}
+                  onChange={(e) => setRefundSearchTerm(e.target.value)}
+                  placeholder="Search refunds by devotee name, phone, email, or UPI..."
+                  className="w-full pl-8 sm:pl-10 pr-3 sm:pr-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 outline-none transition-all placeholder:text-slate-400 shadow-2xs hover:border-amber-400"
+                />
+              </div>
+
+              <select
+                value={refundStatusFilter}
+                onChange={(e) => setRefundStatusFilter(e.target.value)}
+                className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto"
+              >
+                <option value="all">All Statuses ({refundRequests.length})</option>
+                <option value="pending">⏳ Pending Payout ({pendingRefundsCount})</option>
+                <option value="refunded">✅ Money Transferred ({completedRefundsCount})</option>
+                <option value="rejected">❌ Rejected</option>
+              </select>
+            </div>
+
+            {/* Refunds Table: Compact on Mobile */}
+            {filteredRefundRequests.length === 0 ? (
+              <div className="text-center py-12 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs">
+                <Undo2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-800">No Refund Requests</h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
+                  {refundSearchTerm || refundStatusFilter !== 'all'
+                    ? 'No requests match your search criteria.'
+                    : 'No devotees have requested cancellations or refunds for this camp retreat.'}
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200 text-[9px] sm:text-[10px] uppercase tracking-wider">
+                      <tr>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4">Devotee / POC</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Original Payment</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Cancellation Details</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Reason</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Payout Target</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Refund Due (₹)</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-center">Status</th>
+                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredRefundRequests.map((req) => {
+                        const isPending = req.status === 'pending';
+                        const isRefunded = req.status === 'refunded';
+                        const isRejected = req.status === 'rejected';
+
+                        const attendeeCount = Array.isArray(req.cancelled_registrations) ? req.cancelled_registrations.length : 1;
+                        const attendeeNames = Array.isArray(req.cancelled_registrations)
+                          ? req.cancelled_registrations.map((cr: any) => cr.participant_name).join(', ')
+                          : req.poc_name;
+
+                        return (
+                          <tr key={req.id} className="hover:bg-slate-50/70 transition-colors">
+                            {/* Devotee / POC */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-4">
+                              <div className="font-bold text-slate-900">{req.poc_name}</div>
+                              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <Phone className="w-3 h-3 text-slate-400" />
+                                <span>{req.poc_contact}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
+                                {req.email}
+                              </div>
+                            </td>
+
+                            {/* Original Payment */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                              {(() => {
+                                const origPay = getRefundOriginalPayment(req);
+                                if (origPay.isIdt) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                                        <Building2 className="w-3 h-3 text-amber-600" />
+                                        <span>IDT</span>
+                                      </span>
+                                      <div className="text-[11px] font-bold text-slate-800 truncate max-w-[160px]" title={origPay.deductionSource ? `SERP: ${origPay.deductionSource}` : 'IDT Deduction'}>
+                                        {origPay.deductionSource ? `SERP: ${origPay.deductionSource}` : 'IDT Deduction'}
+                                      </div>
+                                      {origPay.voiceName && (
+                                        <div className="text-[10px] text-slate-500 font-medium truncate max-w-[160px]" title={`Center: ${origPay.voiceName}`}>
+                                          {origPay.voiceName}
+                                        </div>
+                                      )}
+                                      {origPay.passcode && (
+                                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100/70 border border-amber-200 text-[9.5px] font-mono font-bold text-amber-900" title="IDT Authorization Code Used">
+                                          <KeyRound className="w-2.5 h-2.5 text-amber-700" />
+                                          <span>{origPay.passcode}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                }
+                                if (origPay.isItt) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-300 text-[10px] font-bold">
+                                        <Landmark className="w-3 h-3 text-indigo-600" />
+                                        <span>ITT</span>
+                                      </span>
+                                      <div className="text-[11px] font-mono font-bold text-slate-800 truncate max-w-[160px]" title={origPay.txnRef || ''}>
+                                        UTR: {origPay.txnRef || '—'}
+                                      </div>
+                                      {origPay.screenshotUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
+                                          className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                        >
+                                          <FileText className="w-2.5 h-2.5" />
+                                          <span>View Proof</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                }
+                                if (origPay.isRazorpay) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-300 text-[10px] font-bold">
+                                        <CreditCard className="w-3 h-3 text-blue-600" />
+                                        <span>Razorpay</span>
+                                      </span>
+                                      <div className="text-[10px] font-mono font-bold text-slate-700 truncate max-w-[160px]" title={origPay.paymentId || ''}>
+                                        {origPay.paymentId ? origPay.paymentId : 'Online Gateway'}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                if (origPay.isCash) {
+                                  return (
+                                    <div>
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
+                                        <Banknote className="w-3 h-3 text-emerald-600" />
+                                        <span>Cash</span>
+                                      </span>
+                                    </div>
+                                  );
+                                }
+                                if (origPay.isCoupon) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-300 text-[10px] font-bold">
+                                        <Tag className="w-3 h-3 text-purple-600" />
+                                        <span>{origPay.methodUpper || 'Coupon'}</span>
+                                      </span>
+                                      {origPay.couponCode && (
+                                        <div className="text-[10px] font-mono font-bold text-purple-700">
+                                          {origPay.couponCode}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <div>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold">
+                                      <span>{origPay.rawMethod || 'Standard'}</span>
+                                    </span>
+                                  </div>
+                                );
+                              })()}
+                            </td>
+
+                            {/* Cancellation Details */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                              <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap mb-0.5">
+                                {req.cancellation_type === 'PARTIAL_ATTENDEES'
+                                  ? `${attendeeCount} Batch Devotee(s)`
+                                  : req.cancellation_type === 'PARTIAL_DAYS'
+                                    ? 'Modified Days / Itinerary'
+                                    : 'Full Cancellation'}
+                              </span>
+                              <div className="text-[11px] text-slate-600 font-medium line-clamp-2 max-w-[200px]" title={attendeeNames}>
+                                {attendeeNames}
+                              </div>
+                            </td>
+
+                            {/* Reason */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                              <div className="text-[11px] text-slate-700 italic max-w-[180px] truncate" title={req.reason || 'No reason provided'}>
+                                {req.reason || '—'}
+                              </div>
+                              {isRejected && (
+                                <div className="text-[10px] text-rose-700 font-semibold mt-1 flex items-center gap-1" title={req.admin_notes || 'No remark given'}>
+                                  <AlertCircle className="w-3 h-3 shrink-0 text-rose-500" />
+                                  <span className="truncate max-w-[170px]">Remark: {req.admin_notes || 'None'}</span>
+                                </div>
+                              )}
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                {req.created_at ? new Date(req.created_at).toLocaleDateString('en-IN') : ''}
+                              </div>
+                            </td>
+
+                            {/* Payout Target */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                              {req.payout_type === 'UPI' ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                      UPI
+                                    </span>
+                                    <span className="font-mono text-xs font-bold text-slate-900">{req.upi_id}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(req.upi_id || '');
+                                        toast.success('Copied UPI ID: ' + req.upi_id);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-emerald-700 cursor-pointer"
+                                      title="Copy UPI ID"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-bold">
+                                      Bank
+                                    </span>
+                                    <span className="font-mono text-xs font-bold text-slate-900">{req.account_number}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(req.account_number || '');
+                                        toast.success('Copied Account Number: ' + req.account_number);
+                                      }}
+                                      className="p-1 text-slate-400 hover:text-blue-700 cursor-pointer"
+                                      title="Copy Account Number"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 font-medium">
+                                    IFSC: <span className="font-mono font-bold text-slate-700">{req.ifsc_code}</span> • {req.account_name}
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Refund Amount */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
+                              <span className="text-sm font-black text-amber-700 block">
+                                ₹{Number(req.refund_amount || 0).toLocaleString('en-IN')}
+                              </span>
+                              <span className="text-[10px] text-slate-400 block">
+                                Orig: ₹{Number(req.original_total_amount || 0).toLocaleString('en-IN')}
+                              </span>
+                            </td>
+
+                            {/* Status */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-center whitespace-nowrap">
+                              {isPending ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]">
+                                  <Clock className="w-3 h-3 text-amber-600 animate-pulse" />
+                                  <span>Pending Payout</span>
+                                </span>
+                              ) : isRefunded ? (
+                                <div>
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    <span>Money Transferred</span>
+                                  </span>
+                                  {req.payout_date && (
+                                    <div className="text-[10px] text-slate-400 mt-0.5">
+                                      {formatDisplayDate(req.payout_date)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 border border-rose-300 font-bold text-[10px]">
+                                  <X className="w-3 h-3 text-rose-600" />
+                                  <span>Rejected</span>
+                                </span>
+                              )}
+                            </td>
+
+                            {/* Action Buttons */}
+                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
+                              {isPending ? (
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenPayoutModal(req, 'refund')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all cursor-pointer"
+                                    title="Record bank/UPI payout"
+                                  >
+                                    <Banknote className="w-3.5 h-3.5" />
+                                    <span>Record Payout</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenPayoutModal(req, 'reject')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-all cursor-pointer"
+                                    title="Reject refund request"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>Reject</span>
+                                  </button>
+                                </div>
+                              ) : isRefunded ? (
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewRefundReceipt(req)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3 text-slate-600" />
+                                    <span>View Receipt</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewRefundReceipt(req)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3 text-slate-600" />
+                                    <span>View Details</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReopenRefund(req)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                    title="Reopen back to pending"
+                                  >
+                                    <RotateCcw className="w-3 h-3 text-amber-600" />
+                                    <span>Reopen</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenPayoutModal(req, 'refund')}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs transition-all cursor-pointer"
+                                    title="Pay refund now"
+                                  >
+                                    <Banknote className="w-3 h-3" />
+                                    <span>Pay Out</span>
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 3: PRASADAM LOGS & KITCHEN TALLY */}
+        {activeView === 'prasadam' && (userAccess.isSuperAdmin || userAccess.canPrasadam) && (
+          <CampPrasadamTab
+            campId={campId}
+            camp={camp}
+            onOpenScanner={() => setIsQrScannerOpen(true)}
+            onViewPass={(regId) => {
+              const found = registrations.find(r => r.id === regId);
+              if (found) setViewPassReg(found);
+            }}
+          />
+        )}
+
+        {/* VIEW: ACCOMMODATION & HOUSING MANAGEMENT */}
+        {activeView === 'accommodation' && (
+          <CampAccommodationTab
+            campId={campId}
+            camp={camp}
+            registrations={registrations}
+            onViewPass={(regId) => {
+              const found = registrations.find(r => r.id === regId);
+              if (found) setViewPassReg(found);
+            }}
+            onApproveWaitingList={async (regId) => {
+              handleOpenApproveWaitingListModal(regId);
+            }}
+            onRefresh={() => {
+              loadData();
+            }}
+          />
+        )}
+
+        {/* VIEW 4: CENTER POC DIRECTORY & COORDINATORS */}
+        {activeView === 'pocs' && (
+          <div className="space-y-3 sm:space-y-4">
+            {/* Header Banner & Quick Sharing Actions */}
+            <div className="p-3 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border border-amber-300 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center font-black shadow-xs">
+                    <UserCheck className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
+                      Center POC Directory &amp; Coordinators
+                    </h3>
+                    <p className="text-[11px] sm:text-xs text-slate-600 font-medium">
+                      Contact list of center coordinators handling devotee registrations for {camp?.title || 'this camp'}.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyAllPocs}
+                  disabled={allCampPocsCombined.length === 0 && individualPocs.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                  title="Copy entire formatted POC directory to clipboard"
+                >
+                  {copiedAllPocs ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-600" />}
+                  <span>{copiedAllPocs ? 'Copied Directory!' : 'Copy Directory'}</span>
+                </button>
+
+                <a
+                  href={getWhatsAppPocsShareLink()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-xs transition-all active:scale-95 ${allCampPocsCombined.length === 0 && individualPocs.length === 0 ? 'pointer-events-none opacity-50' : ''
+                    }`}
+                  title="Share POC directory on WhatsApp"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Share on WhatsApp</span>
+                </a>
+              </div>
+            </div>
+
+            {/* POC Sub-Tabs: Center/Bulk vs Individual */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPocSubTab('bulk')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${pocSubTab === 'bulk'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+              >
+                <span>Center &amp; Bulk POCs</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${pocSubTab === 'bulk' ? 'bg-amber-700 text-white' : 'bg-amber-100 text-amber-900'
+                  }`}>
+                  {filteredCampPocs.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPocSubTab('individual')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${pocSubTab === 'individual'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+              >
+                <span>Individual Registrations (Self-POC)</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${pocSubTab === 'individual' ? 'bg-indigo-700 text-white' : 'bg-indigo-100 text-indigo-800'
+                  }`}>
+                  {filteredIndividualPocs.length}
+                </span>
+              </button>
+            </div>
+
+            {/* Search & Stats Bar */}
+            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={pocSearchTerm}
+                  onChange={(e) => setPocSearchTerm(e.target.value)}
+                  placeholder="Search center, coordinator name, phone..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div className="text-[11px] sm:text-xs text-slate-500 font-semibold self-end sm:self-auto">
+                Showing <strong className="text-slate-900">{filteredCampPocs.length}</strong> center/bulk POCs • <strong className="text-slate-900">{filteredIndividualPocs.length}</strong> individuals • <strong className="text-slate-900">{activeDevoteesCount}</strong> total attendees
+              </div>
+            </div>
+
+            {/* Section 1: Center / Bulk Coordinators (POC Table) */}
+            {pocSubTab === 'bulk' && (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-black text-slate-900">Center &amp; Bulk Coordinators</h4>
+                    <p className="text-[11px] text-slate-500">Official center POCs and multi-devotee / IDT / ITT group coordinators.</p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[11px] shrink-0">
+                    {filteredCampPocs.length} Centers
+                  </span>
+                </div>
+                {filteredCampPocs.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400 text-xs space-y-1">
+                    <UserCheck className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="font-semibold text-slate-600">No center/bulk POCs found matching your search</p>
+                    <p className="text-[11px]">Center POCs appear automatically as center managers register devotees.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">#</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Center Name</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Point of Contact (POC)</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Mobile Number</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-center">Attendees</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-right">Quick Contact</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredCampPocs.map((poc, idx) => {
+                          const cleanPhone = (poc.pocPhone || '').replace(/[^0-9]/g, '').slice(-10);
+                          const isCopied = copiedPocId === poc.id;
+                          return (
+                            <tr key={poc.id || idx} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="py-2.5 px-3 font-mono text-slate-400 text-[11px]">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="font-extrabold text-slate-900 block text-xs">
+                                  {poc.centerName}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-800">
+                                <div className="flex items-center gap-1.5">
+                                  <div className="w-6 h-6 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                    {poc.pocName.charAt(0).toUpperCase()}
+                                  </div>
+                                  <span>{poc.pocName}</span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                                {poc.pocPhone ? (
+                                  <a
+                                    href={`tel:${poc.pocPhone}`}
+                                    className="text-amber-700 hover:text-amber-900 hover:underline inline-flex items-center gap-1"
+                                    title="Click to call"
+                                  >
+                                    <Phone className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span>{poc.pocPhone}</span>
+                                  </a>
+                                ) : (
+                                  <span className="text-slate-400 font-normal italic">Not recorded</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
+                                  {poc.attendeesCount} Devotee{poc.attendeesCount !== 1 ? 's' : ''}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {cleanPhone && (
+                                    <>
+                                      <a
+                                        href={`tel:${cleanPhone}`}
+                                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-600 hover:text-white text-slate-700 transition-colors shadow-2xs"
+                                        title={`Call ${poc.pocName}`}
+                                      >
+                                        <Phone className="w-3.5 h-3.5" />
+                                      </a>
+                                      <a
+                                        href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hare Krishna HG ${poc.pocName}ji! Regarding ${camp?.title || 'Camp'} devotee registrations for ${poc.centerName}:`)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="p-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 transition-colors shadow-2xs"
+                                        title={`WhatsApp ${poc.pocName}`}
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                                      </a>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(`${poc.pocName} (${poc.centerName}) - ${poc.pocPhone}`);
+                                      setCopiedPocId(poc.id);
+                                      setTimeout(() => setCopiedPocId(null), 2000);
+                                    }}
+                                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors shadow-2xs cursor-pointer"
+                                    title="Copy contact"
+                                  >
+                                    {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Section 2: Individual Registrations (Self-POC) */}
+            {pocSubTab === 'individual' && (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-black text-slate-900">Individual Registrations (Self-POC)</h4>
+                    <p className="text-[11px] text-slate-500">Single devotees who registered individually — their own name &amp; phone act as their POC.</p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold text-[11px] shrink-0">
+                    {filteredIndividualPocs.length} Individuals
+                  </span>
+                </div>
+                {filteredIndividualPocs.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400 text-xs space-y-1">
+                    <UserCheck className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="font-semibold text-slate-600">No individual self-registrations found</p>
+                    <p className="text-[11px]">Single non-manager registrations will appear here separately from center POCs.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">#</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Devotee / Self-POC</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Center / Temple</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px]">Mobile Number</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-center">Status</th>
+                          <th className="py-2.5 px-3 uppercase tracking-wider text-[10px] text-right">Quick Contact</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredIndividualPocs.map((poc, idx) => {
+                          const cleanPhone = (poc.pocPhone || '').replace(/[^0-9]/g, '').slice(-10);
+                          const isCopied = copiedPocId === `ind_${poc.id}`;
+                          return (
+                            <tr key={`ind_${poc.id || idx}`} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="py-2.5 px-3 font-mono text-slate-400 text-[11px]">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-800">
+                                <div className="flex items-center gap-1.5">
+                                  <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-800 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                    {poc.pocName.charAt(0).toUpperCase()}
+                                  </div>
+                                  <span className="font-extrabold text-slate-900">{poc.pocName}</span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[11px]">
+                                  {poc.centerName}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                                {poc.pocPhone ? (
+                                  <a
+                                    href={`tel:${poc.pocPhone}`}
+                                    className="text-indigo-700 hover:text-indigo-900 hover:underline inline-flex items-center gap-1"
+                                    title="Click to call"
+                                  >
+                                    <Phone className="w-3 h-3 text-indigo-600 shrink-0" />
+                                    <span>{poc.pocPhone}</span>
+                                  </a>
+                                ) : (
+                                  <span className="text-slate-400 font-normal italic">Not recorded</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full font-bold text-[10px] border ${poc.paymentStatus === 'completed'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                                  }`}>
+                                  {poc.paymentStatus === 'completed' ? 'Confirmed' : 'Pending'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {cleanPhone && (
+                                    <>
+                                      <a
+                                        href={`tel:${cleanPhone}`}
+                                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-600 hover:text-white text-slate-700 transition-colors shadow-2xs"
+                                        title={`Call ${poc.pocName}`}
+                                      >
+                                        <Phone className="w-3.5 h-3.5" />
+                                      </a>
+                                      <a
+                                        href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hare Krishna ${poc.pocName}ji! Regarding your ${camp?.title || 'Camp'} registration:`)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="p-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 transition-colors shadow-2xs"
+                                        title={`WhatsApp ${poc.pocName}`}
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                                      </a>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(`${poc.pocName} (${poc.centerName}) - ${poc.pocPhone}`);
+                                      setCopiedPocId(`ind_${poc.id}`);
+                                      setTimeout(() => setCopiedPocId(null), 2000);
+                                    }}
+                                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors shadow-2xs cursor-pointer"
+                                    title="Copy contact"
+                                  >
+                                    {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 6: FINANCIAL AUDIT & RECONCILIATION */}
+        {activeView === 'financial_audit' && (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) && camp && (
+          <CampFinancialAuditTab
+            camp={camp}
+            userAccess={{
+              isSuperAdmin: userAccess.isSuperAdmin,
+              canPaymentApprovals: userAccess.canPaymentApprovals
+            }}
+          />
+        )}
+
+        {/* VIEW 5: ALL TRANSACTIONS & TRANSFER BATCHES (FINANCIAL AUDIT & BATCH ACTIONS) */}
+        {activeView === 'batches' && (userAccess.isSuperAdmin || userAccess.canPaymentApprovals) && (
+          <div className="space-y-3 sm:space-y-4">
+            {/* Financial Summary & Reconciliation Cards (Matches Audit Desk Waterfall) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2 sm:gap-2.5">
+              {/* Card 1: Gross Value (Total Transactions before discounts) */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9.5px] sm:text-[10.5px] font-bold text-slate-500 uppercase tracking-wider block">Total Transactions</span>
+                  {isBatchFilterActive && (
+                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-100 text-amber-900 font-extrabold border border-amber-300">
+                      Filtered
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-slate-900 mt-0.5">
+                  ₹{grossBatchesAmount.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-500 font-medium block truncate mt-0.5">
+                  {isBatchFilterActive ? (
+                    <>{filteredBatches.length} of {transferBatches.length} Batches</>
+                  ) : (
+                    <>{transferBatches.length} Batches • {totalDevoteesInBatches} Devotees</>
+                  )}
+                </span>
+              </div>
+
+              {/* Card 2: Coupons & Special Waivers */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-orange-50/50 border border-orange-200/80 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-orange-800 uppercase tracking-wider flex items-center justify-between">
+                  <span>Coupons / Waivers</span>
+                  <Tag className="w-3.5 h-3.5 text-orange-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-orange-700 mt-0.5">
+                  -₹{totalDiscountAmount.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-orange-900 font-semibold block truncate mt-0.5">
+                  {discountBatchesCount} Subsidized Batches
+                </span>
+              </div>
+
+              {/* Card 3: Net Cash Received (Actual Inflow in Bank & Gateway) */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-300 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider flex items-center justify-between">
+                  <span>Net Cash Received</span>
+                  <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-emerald-700 mt-0.5">
+                  ₹{approvedBatchesAmount.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-emerald-800 font-semibold block truncate mt-0.5">
+                  Inflow in Bank &amp; Gateway
+                </span>
+              </div>
+
+              {/* Card 4: Razorpay Gateway Breakdown (Gross Paid, Camp Retained, Gateway Fee) */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider flex items-center justify-between">
+                  <span>Razorpay Online</span>
+                  <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-emerald-700 mt-0.5">
+                  ₹{razorpayAmount.toLocaleString('en-IN')}
+                </div>
+                <div className="text-[9px] sm:text-[10px] text-slate-500 font-semibold mt-0.5 space-y-0.5 leading-tight">
+                  <div>Paid: <strong className="text-indigo-950 font-bold">₹{razorpayGrossPaid.toLocaleString('en-IN')}</strong></div>
+                  <div className="text-emerald-700 font-bold">Camp: ₹{razorpayAmount.toLocaleString('en-IN')} &bull; Fee: +₹{razorpaySurchargeTotal.toLocaleString('en-IN')}</div>
+                </div>
+              </div>
+
+              {/* Card 5: ITT & IDT Transfers */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-teal-800 uppercase tracking-wider flex items-center justify-between">
+                  <span>Transfers (ITT / IDT)</span>
+                  <Landmark className="w-3.5 h-3.5 text-teal-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-teal-700 mt-0.5">
+                  ₹{(ittAmount + idtAmount).toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-500 font-medium block truncate mt-0.5">
+                  ITT: ₹{ittAmount.toLocaleString('en-IN')} • IDT: ₹{idtAmount.toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              {/* Card 6: Completed Refunds */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-purple-50/60 border border-purple-200 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-purple-800 uppercase tracking-wider flex items-center justify-between">
+                  <span>Total Refunded</span>
+                  <Undo2 className="w-3.5 h-3.5 text-purple-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-purple-700 mt-0.5">
+                  ₹{batchRefundAmount.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-purple-900 font-semibold block truncate mt-0.5">
+                  {batchRefundsCount} {batchRefundsCount === 1 ? 'Refunded Batch' : 'Refunded Batches'}
+                </span>
+              </div>
+
+              {/* Card 7: Net Available Balance */}
+              <div className="p-2 sm:p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200 shadow-2xs">
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-indigo-900 uppercase tracking-wider flex items-center justify-between">
+                  <span>Net Available</span>
+                  <DollarSign className="w-3.5 h-3.5 text-indigo-600" />
+                </span>
+                <div className="text-sm sm:text-base lg:text-lg font-black text-indigo-700 mt-0.5">
+                  ₹{batchNetAvailableAmount.toLocaleString('en-IN')}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-indigo-800 font-semibold block truncate mt-0.5">
+                  Inflow - Completed Refunds
+                </span>
+              </div>
+            </div>
+
+            {/* Action Needed Banner if pending approval */}
+            {totalPendingBatchesCount > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-3 text-amber-900 text-xs font-semibold">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+                  <span><strong>Action Needed:</strong> {totalPendingBatchesCount} offline transfer batch(es) totaling ₹{totalPendingBatchesAmount.toLocaleString('en-IN')} awaiting review &amp; verification.</span>
+                </div>
+                <button
+                  onClick={() => {
+                    setBatchStatusFilter('processing');
+                    setBatchMethodFilter('all');
+                    setBatchSearchTerm('');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                >
+                  Filter Pending Batches
+                </button>
+              </div>
+            )}
+
+            {/* Filters, Search & Ledger Exports Bar */}
+            <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row gap-2 items-stretch lg:items-center justify-between">
+              <div className="relative flex-1 w-full">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={batchSearchTerm}
+                  onChange={(e) => setBatchSearchTerm(e.target.value)}
+                  placeholder="Search by payer / POC name, phone, Razorpay ID, bank UTR, center, or attendee..."
+                  className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <select
+                  value={batchMethodFilter}
+                  onChange={(e: any) => setBatchMethodFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="all">All Payment Modes ({transferBatches.length})</option>
+                  <option value="RAZORPAY">Razorpay Gateway ({totalRazorpayBatchesCount})</option>
+                  <option value="ITT">Inter-Temple Transfer (ITT) ({totalIttBatchesCount})</option>
+                  <option value="IDT">Dept Transfer (IDT) ({totalIdtBatchesCount})</option>
+                  <option value="DISCOUNT">Coupons &amp; Discounts ({totalDiscountBatchesCount})</option>
+                </select>
+
+                <select
+                  value={batchStatusFilter}
+                  onChange={(e: any) => setBatchStatusFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="all">All Statuses ({transferBatches.length})</option>
+                  <option value="completed">✔ Approved / Completed ({totalApprovedBatchesCount})</option>
+                  <option value="processing">⏳ Pending Verification ({totalPendingBatchesCount})</option>
+                  <option value="rejected">✕ Rejected ({totalRejectedBatchesCount})</option>
+                </select>
+
+                {isBatchFilterActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchMethodFilter('all');
+                      setBatchStatusFilter('all');
+                      setBatchSearchTerm('');
+                    }}
+                    className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                    title="Reset all batch filters"
+                  >
+                    <X className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Clear Filters ({filteredBatches.length}/{transferBatches.length})</span>
+                  </button>
+                )}
+
+                {/* Direct Ledger Export Action Buttons (Excel & CSV) */}
+                <div className="flex items-center gap-1.5 pl-1 border-l border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => handleExportBatches('xlsx')}
+                    disabled={filteredBatches.length === 0}
+                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+                    title="Export Batches Ledger to Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Export Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleExportBatches('csv')}
+                    disabled={filteredBatches.length === 0}
+                    className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+                    title="Export Batches Ledger to CSV"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                    <span>CSV</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Color Guide Legend (Matches Financial Audit) */}
+            <div className="px-3 py-1 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-semibold text-slate-700 shadow-2xs">
+              <span className="font-bold flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-800">
+                <Tag className="w-3 h-3 text-amber-600" />
+                <span>Color Guide:</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-emerald-600"></span>
+                <span className="text-emerald-950 font-bold">Money In (Razorpay)</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-teal-500 border border-teal-600"></span>
+                <span className="text-teal-950">Inter-Temple (ITT)</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-sky-500 border border-sky-600"></span>
+                <span className="text-sky-950">Dept Transfer (IDT)</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-400 border border-orange-500"></span>
+                <span className="text-orange-950">Coupon / Discount</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-yellow-400 border border-yellow-500 animate-pulse"></span>
+                <span className="text-amber-950 font-bold">Verification Pending</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 border border-rose-600"></span>
+                <span className="text-rose-950">Rejected</span>
+              </span>
+            </div>
+
+            {/* Transactions & Batches Table */}
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              {filteredBatches.length === 0 ? (
+                <div className="text-center py-16 p-6">
+                  <CreditCard className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+                  <h3 className="text-sm font-bold text-slate-800">No Transactions Found</h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {batchSearchTerm || batchMethodFilter !== 'all' || batchStatusFilter !== 'all'
+                      ? 'Try adjusting your search query or filters.'
+                      : 'No payment transactions recorded for this camp yet.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[10.5px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-2.5">Date &amp; Time</th>
+                        <th className="py-2 px-2.5">Center &amp; Payer / POC</th>
+                        <th className="py-2 px-2.5 text-center">Attendees in Batch</th>
+                        <th className="py-2 px-2.5">Payment Method &amp; Ref</th>
+                        <th className="py-2 px-2.5">Amount Paid</th>
+                        <th className="py-2 px-2.5">Status</th>
+                        <th className="py-2 px-2.5 text-right">Audit &amp; Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredBatches.map((b) => {
+                        const isPending = b.status === 'processing';
+                        const isRejected = b.status === 'rejected';
+                        const isExpanded = expandedBatchId === b.key;
+
+                        // Compute distinct row shading & solid left accent bar (Rich & clearly visible)
+                        let rowBorderClass = '';
+                        if (isPending) {
+                          rowBorderClass = 'border-l-[6px] border-l-yellow-500 bg-yellow-100/90 hover:bg-yellow-200 text-slate-900 shadow-2xs';
+                        } else if (isRejected) {
+                          rowBorderClass = 'border-l-[6px] border-l-rose-600 bg-rose-100/85 hover:bg-rose-200 text-slate-900 shadow-2xs';
+                        } else if (b.isDiscountOrFree) {
+                          rowBorderClass = 'border-l-[6px] border-l-orange-500 bg-orange-100/80 hover:bg-orange-200 text-slate-900 shadow-2xs';
+                        } else if (b.isItt) {
+                          rowBorderClass = 'border-l-[6px] border-l-teal-600 bg-teal-100/75 hover:bg-teal-200 text-slate-900 shadow-2xs';
+                        } else if (b.isIdt) {
+                          rowBorderClass = 'border-l-[6px] border-l-sky-600 bg-sky-100/75 hover:bg-sky-200 text-slate-900 shadow-2xs';
+                        } else {
+                          // Razorpay / Standard Money in
+                          rowBorderClass = 'border-l-[6px] border-l-emerald-600 bg-emerald-100/75 hover:bg-emerald-200 text-slate-900 shadow-2xs';
+                        }
+
+                        const cleanPhone = (b.pocContact || '').replace(/[^0-9]/g, '').slice(-10);
+
+                        return (
+                          <React.Fragment key={b.key}>
+                            <tr className={`${rowBorderClass} transition-colors`}>
+                              {/* Date & Time */}
+                              <td className="py-2 px-2.5 whitespace-nowrap">
+                                <div className="font-bold text-slate-900 text-xs">
+                                  {b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric'
+                                  }) : '—'}
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-medium">
+                                  {b.createdAt ? new Date(b.createdAt).toLocaleTimeString('en-IN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  }) : ''}
+                                </div>
+                                {b.transactionDate && (
+                                  <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9.5px] font-semibold" title="Devotee Bank Transaction Date">
+                                    <Calendar className="w-2.5 h-2.5 text-teal-600" />
+                                    <span>Txn: {formatDisplayDate(b.transactionDate)}</span>
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Center & Payer / POC */}
+                              <td className="py-2 px-2.5">
+                                <div className="font-extrabold text-slate-900 text-xs leading-tight">
+                                  {b.centerName}
+                                </div>
+                                <div className="text-[11px] text-slate-700 font-semibold flex items-center gap-1 mt-0.5">
+                                  <span className="text-slate-400 font-normal">Payer / POC:</span>
+                                  <span>{b.pocName}</span>
+                                </div>
+                                {b.pocContact && (
+                                  <div className="flex items-center gap-1 text-[10px] font-mono font-bold text-amber-700 mt-0.5">
+                                    <Phone className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                    <a href={`tel:${cleanPhone}`} className="hover:underline">
+                                      {b.pocContact}
+                                    </a>
+                                    {cleanPhone && (
+                                      <a
+                                        href={`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hare Krishna HG ${b.pocName}ji! Regarding your ${b.isRazorpay ? 'Razorpay' : (b.isItt ? 'ITT' : 'IDT')} batch payment for ${camp?.title || 'Camp'}:`)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="ml-1 text-emerald-600 hover:text-emerald-800"
+                                        title="WhatsApp POC"
+                                      >
+                                        <MessageCircle className="w-3 h-3 text-emerald-600 inline" />
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Attendees in Batch */}
+                              <td className="py-2 px-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedBatchId(isExpanded ? null : b.key)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs cursor-pointer transition-colors shadow-2xs"
+                                  title="Click to view all devotees in this batch"
+                                >
+                                  <Users className="w-3 h-3 text-indigo-600" />
+                                  <span>{b.attendeesCount} Active</span>
+                                  {b.cancelledAttendeesCount > 0 && (
+                                    <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 font-bold text-[9px]">
+                                      {b.cancelledAttendeesCount} cancelled
+                                    </span>
+                                  )}
+                                  <ChevronRight className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
+                                </button>
+                                <span className="block text-[9.5px] text-slate-400 mt-0.5">
+                                  {isExpanded ? 'Click to collapse' : 'Click to preview list'}
+                                </span>
+                              </td>
+
+                              {/* Payment Method & Ref */}
+                              <td className="py-2 px-2.5">
+                                {b.isRazorpay ? (
+                                  <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-300 font-black text-[10.5px] uppercase tracking-wide">
+                                      <CreditCard className="w-3 h-3 text-emerald-700" />
+                                      <span>Razorpay</span>
+                                    </span>
+                                    <div className="text-[10.5px] font-mono font-bold text-slate-800 line-clamp-1 select-all" title={b.paymentId || b.transactionRef}>
+                                      Ref: <span className="text-slate-950 font-bold">{b.paymentId || b.transactionRef || 'Online'}</span>
+                                    </div>
+                                    {b.orderId && (
+                                      <div className="text-[10px] font-mono text-slate-500 line-clamp-1" title={b.orderId}>
+                                        Order: {b.orderId}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : b.isItt ? (
+                                  <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-300 font-black text-[10.5px] uppercase tracking-wide">
+                                      <Landmark className="w-3 h-3 text-teal-700" />
+                                      <span>ITT Bank Transfer</span>
+                                    </span>
+                                    <div className="text-[10.5px] font-mono font-bold text-slate-800">
+                                      UTR: <span className="select-all text-slate-950">{b.transactionRef || 'Pending Ref'}</span>
+                                    </div>
+                                    {b.screenshotUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewScreenshotUrl(b.screenshotUrl || null)}
+                                        className="text-[10px] text-teal-700 hover:text-teal-900 font-bold underline inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <FileText className="w-2.5 h-2.5" />
+                                        <span>View Receipt Proof</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : b.isIdt ? (
+                                  <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-300 font-black text-[10.5px] uppercase tracking-wide">
+                                      <Building2 className="w-3 h-3 text-sky-700" />
+                                      <span>IDT Dept Transfer</span>
+                                    </span>
+                                    <div className="text-[10.5px] font-semibold text-slate-800">
+                                      Project: <strong className="text-slate-950">{b.deductionSource || b.centerName}</strong>
+                                    </div>
+                                    {b.passcode && (
+                                      <div className="text-[10px] font-mono text-slate-500">
+                                        Code: <span className="font-bold text-slate-700">{b.passcode}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-300 font-black text-[10.5px] uppercase tracking-wide">
+                                      <Tag className="w-3 h-3 text-orange-700" />
+                                      <span>{b.paymentMethod}</span>
+                                    </span>
+                                    <div className="text-[10.5px] font-bold text-orange-950">
+                                      {b.couponCode ? `Coupon: ${b.couponCode}` : 'Complimentary / Role Waiver'}
+                                    </div>
+                                    {b.discountAmount > 0 && (
+                                      <div className="text-[10px] text-orange-700 font-semibold">
+                                        Subsidized: ₹{b.discountAmount.toLocaleString('en-IN')}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Amount Paid & Itemized Division */}
+                              <td className="py-2 px-2.5 whitespace-nowrap">
+                                <div className="flex items-baseline gap-1">
+                                  <span className="text-sm font-black text-slate-900 block">
+                                    ₹{b.totalAmount.toLocaleString('en-IN')}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 font-bold">
+                                    Camp Fee
+                                  </span>
+                                </div>
+                                {b.isRazorpay && Boolean((b.gatewaySurcharge || 0) > 0) && (
+                                  <div className="text-[10px] text-indigo-700 font-extrabold mt-0.5" title={`Total paid at Razorpay checkout: ₹${b.grossPaidAmount?.toLocaleString('en-IN')} (incl. ₹${b.gatewaySurcharge} gateway processing fee)`}>
+                                    Paid: ₹{b.grossPaidAmount?.toLocaleString('en-IN')} <span className="font-medium text-slate-500">(incl. ₹{b.gatewaySurcharge} fee)</span>
+                                  </div>
+                                )}
+                                {b.refundAmount > 0 ? (
+                                  <span className="text-[9.5px] text-purple-700 font-bold block mt-0.5">
+                                    Refunded: ₹{b.refundAmount.toLocaleString('en-IN')}
+                                  </span>
+                                ) : b.cancelledAttendeesCount > 0 ? (
+                                  <span className="text-[9.5px] text-rose-600 font-bold block mt-0.5">
+                                    {b.cancelledAttendeesCount} cancelled
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400 font-medium block mt-0.5">
+                                    ₹{Math.round(b.totalAmount / (b.totalRegisteredCount || b.attendeesCount || 1)).toLocaleString('en-IN')} / devotee
+                                  </span>
+                                )}
+                                <span className="text-[9px] text-slate-400 block mt-0.5">
+                                  Meals: ₹{b.mealCost} | Stay: ₹{b.accCost}
+                                  {Boolean(b.lateFee) && ` | Late: ₹${b.lateFee}`}
+                                  {Boolean(b.entryCost) && ` | Kit: ₹${b.entryCost}`}
+                                </span>
+                              </td>
+
+                              {/* Status */}
+                              <td className="py-2 px-2.5 whitespace-nowrap">
+                                {isPending ? (
+                                  <div className="space-y-1">
+                                    {b.correctionRequested ? (
+                                      <>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-400 font-bold text-[10.5px]">
+                                          <Edit2 className="w-3 h-3 text-amber-700" />
+                                          <span>Correction Sent</span>
+                                        </span>
+                                        {b.correctionReason && (
+                                          <span className="block text-[9.5px] text-amber-800 max-w-[140px] truncate" title={b.correctionReason}>
+                                            {b.correctionReason}
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10.5px]">
+                                        <Clock className="w-3 h-3 text-amber-600 animate-pulse" />
+                                        <span>Pending Verification</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : isRejected ? (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10.5px]">
+                                      <XCircle className="w-3 h-3 text-rose-600" />
+                                      <span>Transfer Rejected</span>
+                                    </span>
+                                    {b.rejectionReason && (
+                                      <span className="block text-[9.5px] text-rose-600 max-w-[130px] truncate" title={b.rejectionReason}>
+                                        {b.rejectionReason}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : b.refundStatus === 'refunded' || (b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0 && b.refundAmount > 0) ? (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-300 font-bold text-[10.5px]">
+                                      <Undo2 className="w-3 h-3 text-purple-600" />
+                                      <span>Refunded (₹{b.refundAmount.toLocaleString('en-IN')})</span>
+                                    </span>
+                                    {b.verifiedBy && (
+                                      <span className="block text-[9px] text-slate-400" title={`Verified by ${b.verifiedBy}`}>
+                                        by {b.verifiedBy.split('@')[0]}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : b.refundStatus === 'pending' || (b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0) ? (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10.5px] animate-pulse">
+                                      <Undo2 className="w-3 h-3 text-rose-600" />
+                                      <span>Refund Pending</span>
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10.5px]">
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                      <span>Completed</span>
+                                    </span>
+                                    {b.verifiedBy && (
+                                      <span className="block text-[9px] text-slate-400" title={`Verified by ${b.verifiedBy}`}>
+                                        by {b.verifiedBy.split('@')[0]}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Audit & Action */}
+                              <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                                {isPending ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenBatchVerifyModal(b)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                                      title="Approve all attendees in this batch at once"
+                                    >
+                                      <CheckCircle className="w-3.5 h-3.5" />
+                                      <span>Approve</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenBatchCorrectionModal(b)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold text-xs transition-colors cursor-pointer"
+                                      title="Send back for correction (keeps seats & prasadam pending)"
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                      <span>Correction</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenBatchRejectModal(b)}
+                                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs transition-colors cursor-pointer"
+                                      title="Cancel batch (frees seats & notifies user)"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>Cancel</span>
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectingBatch(b)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
+                                    title="Inspect transaction and devotee details"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>Inspect</span>
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+
+                            {/* Inline Expandable Attendees Sub-row */}
+                            {isExpanded && (
+                              <tr className="bg-slate-50/80 border-b border-slate-200">
+                                <td colSpan={7} className="p-3 sm:p-4">
+                                  <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                        <Users className="w-3.5 h-3.5 text-indigo-600" />
+                                        <span>Devotees in this Transaction ({b.attendees.length})</span>
+                                      </span>
+                                      <span className="text-[11px] text-slate-500 font-medium">
+                                        Batch / Txn ID: <span className="font-mono">{b.batchId}</span>
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                                      {b.attendees.map((att: any, aIdx: number) => {
+                                        const isAttCancelled = Boolean(att.isCancelled);
+                                        return (
+                                          <div
+                                            key={att.id}
+                                            className={`p-2.5 rounded-lg text-xs flex items-center justify-between gap-2 border transition-all ${isAttCancelled
+                                              ? 'bg-rose-50/90 border-rose-300 text-rose-900 shadow-2xs'
+                                              : 'bg-slate-50 border-slate-200/80 text-slate-900'
+                                              }`}
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="font-bold truncate flex items-center gap-1.5">
+                                                <span className={`font-mono text-[10px] ${isAttCancelled ? 'text-rose-500' : 'text-slate-400'}`}>
+                                                  {aIdx + 1}.
+                                                </span>
+                                                <span className={isAttCancelled ? 'text-rose-800 font-extrabold line-through decoration-rose-400' : 'text-slate-900 font-bold'}>
+                                                  {att.name}
+                                                </span>
+                                                {isAttCancelled && (
+                                                  <span className="px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider bg-rose-200 text-rose-800 border border-rose-300 shrink-0">
+                                                    Cancelled
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <div className={`text-[10px] flex items-center gap-1 ${isAttCancelled ? 'text-rose-600' : 'text-slate-500'}`}>
+                                                <span>{att.track}</span>
+                                                {att.whatsapp && <span>• {att.whatsapp}</span>}
+                                              </div>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <span className={`font-black text-xs block ${isAttCancelled ? 'text-rose-700 line-through' : 'text-slate-800'}`}>
+                                                ₹{att.cost.toLocaleString('en-IN')}
+                                              </span>
+                                              {isAttCancelled && (
+                                                <span className="text-[9px] font-bold text-rose-600 block">Refunded</span>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* BATCH VERIFY & APPROVE MODAL */}
+      {verifyingBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold shrink-0">
+                  <CheckCircle className="w-5 h-5 text-emerald-600" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900">
+                    Verify &amp; Approve Transfer Batch
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {verifyingBatch.cancelledAttendeesCount > 0
+                      ? `Approving will mark ${verifyingBatch.activeAttendeesCount || verifyingBatch.attendeesCount} active devotees as confirmed. ${verifyingBatch.cancelledAttendeesCount} cancelled devotees will remain cancelled.`
+                      : `Approving this batch will mark all ${verifyingBatch.attendeesCount} devotees as paid & confirmed.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVerifyingBatch(null)}
+                className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Batch Overview Card */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-medium">Center &amp; Temple:</span>
+                <span className="font-bold text-slate-900">{verifyingBatch.centerName} ({verifyingBatch.parentTemple || 'NVCC'})</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-medium">Payer / POC:</span>
+                <span className="font-bold text-slate-900">{verifyingBatch.pocName} ({verifyingBatch.pocContact})</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-medium">Payment Mode:</span>
+                <span className="font-bold text-teal-800">{verifyingBatch.isItt ? 'Inter-Temple Transfer (ITT)' : 'Inter-Department Transfer (IDT)'}</span>
+              </div>
+              {verifyingBatch.isIdt && verifyingBatch.deductionSource && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Project Name (SERP):</span>
+                  <span className="font-bold text-sky-900">{verifyingBatch.deductionSource}</span>
+                </div>
+              )}
+              {verifyingBatch.transactionDate && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Devotee Transfer Date:</span>
+                  <span className="font-mono font-bold text-slate-900">{formatDisplayDate(verifyingBatch.transactionDate)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-1 border-t border-slate-200 font-extrabold text-sm">
+                <span className="text-slate-800">Total Batch Amount:</span>
+                <div className="text-right">
+                  <span className="text-emerald-700 font-black">₹{verifyingBatch.totalAmount.toLocaleString('en-IN')}</span>
+                  <span className="text-xs text-slate-600 font-bold ml-1.5">
+                    ({verifyingBatch.activeAttendeesCount ?? verifyingBatch.attendeesCount} Active)
+                  </span>
+                  {verifyingBatch.cancelledAttendeesCount > 0 && (
+                    <span className="block text-[10px] text-rose-600 font-bold">
+                      {verifyingBatch.cancelledAttendeesCount} devotee(s) cancelled pre-transfer (excluded)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Devotees preview in modal */}
+            <div className="space-y-1">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Devotees Included in Batch:</span>
+              <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2 bg-slate-50/50 space-y-1 text-xs">
+                {verifyingBatch.attendees.map((att: any, i: number) => {
+                  if (att.isCancelled) {
+                    return (
+                      <div key={att.id} className="flex items-center justify-between text-xs py-1 px-1.5 rounded bg-rose-50/70 border border-rose-200/60 text-slate-400">
+                        <span className="line-through flex items-center gap-1.5 truncate">
+                          <span>{i + 1}. {att.name} ({att.track})</span>
+                          <span className="no-underline px-1 py-0.2 rounded bg-rose-100 text-rose-700 font-bold text-[9px] shrink-0">
+                            Cancelled (Pre-IDT)
+                          </span>
+                        </span>
+                        <span className="line-through font-mono text-[11px] text-rose-400 shrink-0">
+                          ₹{att.cost.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={att.id} className="flex items-center justify-between text-slate-700 py-0.5 px-1">
+                      <span>{i + 1}. {att.name} ({att.track})</span>
+                      <span className="font-bold font-mono text-emerald-800">₹{att.cost.toLocaleString('en-IN')}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Devotee Uploaded Receipt Proof */}
+            {verifyingBatch.screenshotUrl ? (
               <div>
-                <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                  Bank Transaction ID / UTR *
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-teal-600" />
+                    <span>Devotee Uploaded Receipt Proof</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewScreenshotUrl(verifyingBatch.screenshotUrl)}
+                      className="text-teal-700 hover:text-teal-900 inline-flex items-center gap-1 font-bold text-[11px] cursor-pointer"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>View Full Size</span>
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <a
+                      href={verifyingBatch.screenshotUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 font-semibold text-[11px]"
+                    >
+                      <span>Open Original</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+                <div
+                  onClick={() => setPreviewScreenshotUrl(verifyingBatch.screenshotUrl)}
+                  className="border border-slate-200 hover:border-teal-400 rounded-2xl p-2 bg-slate-50 text-center cursor-pointer transition-colors group relative"
+                  title="Click to view full size"
+                >
+                  <img
+                    src={verifyingBatch.screenshotUrl}
+                    alt="Receipt Screenshot Proof"
+                    referrerPolicy="no-referrer"
+                    className="max-h-48 mx-auto rounded-xl object-contain shadow-xs border border-slate-200 group-hover:opacity-95"
+                  />
+                  <div className="mt-1 text-[10px] text-slate-400 group-hover:text-teal-700 font-medium flex items-center justify-center gap-1">
+                    <Eye className="w-2.5 h-2.5" /> Click image to enlarge
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-center text-xs text-slate-500">
+                No payment receipt proof image uploaded for this batch.
+              </div>
+            )}
+
+            {/* Form Inputs */}
+            <form onSubmit={handleApproveBatch} className="space-y-3">
+              {batchVerifyError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {batchVerifyError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {verifyingBatch.isItt ? 'Bank UTR / Transaction Reference ID *' : 'IDT Verification Reference ID *'}
                 </label>
                 <input
                   type="text"
                   required
-                  value={payoutModal.txnRef}
-                  onChange={(e) => setPayoutModal({ ...payoutModal, txnRef: e.target.value })}
-                  placeholder="e.g. UPI/1234567890 or NEFT..."
-                  className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 focus:border-emerald-500 outline-none"
+                  value={batchVerifyTxnId}
+                  onChange={(e) => setBatchVerifyTxnId(e.target.value)}
+                  placeholder="e.g. UTR1234567890 or IDT-GGD-OCT"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-                  Transfer Date *
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Payment Received Date *
                 </label>
                 <input
                   type="date"
                   required
-                  value={payoutModal.payoutDate}
-                  onChange={(e) => setPayoutModal({ ...payoutModal, payoutDate: e.target.value })}
-                  className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-emerald-500 outline-none"
+                  value={batchVerifyDate}
+                  onChange={(e) => setBatchVerifyDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
                 />
               </div>
-            </div>
-          )}
 
-          <div>
-            <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
-              {payoutModal.actionType === 'refund' ? 'Admin Notes / Remarks (Optional)' : 'Rejection Reason / Remarks (Required) *'}
-            </label>
-            <textarea
-              rows={2}
-              required={payoutModal.actionType === 'reject'}
-              value={payoutModal.notes}
-              onChange={(e) => setPayoutModal({ ...payoutModal, notes: e.target.value })}
-              placeholder={payoutModal.actionType === 'refund' ? 'e.g. Transferred via HDFC Current Account...' : 'e.g. Devotee requested withdrawal, wrong bank details, duplicate, etc.'}
-              className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-emerald-500 outline-none"
-            />
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Verification Remarks (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={batchVerifyRemarks}
+                  onChange={(e) => setBatchVerifyRemarks(e.target.value)}
+                  placeholder="e.g. Verified with NVCC Temple Accounts / Approved by Project Manager"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 outline-none focus:border-emerald-500 shadow-2xs"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setVerifyingBatch(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isApprovingBatch || (verifyingBatch.activeAttendeesCount !== undefined && verifyingBatch.activeAttendeesCount === 0)}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isApprovingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
+                  <span>
+                    {isApprovingBatch
+                      ? 'Approving...'
+                      : verifyingBatch.cancelledAttendeesCount > 0
+                        ? `Approve Active (${verifyingBatch.activeAttendeesCount || verifyingBatch.attendeesCount} Devotees)`
+                        : `Approve All (${verifyingBatch.attendeesCount} Devotees)`}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
+        </div>
+      )}
 
-          <div className="pt-2 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setPayoutModal(prev => ({
-                ...prev,
-                actionType: prev.actionType === 'refund' ? 'reject' : 'refund'
-              }))}
-              className="text-[10.5px] sm:text-xs font-semibold text-slate-500 hover:text-amber-700 text-center sm:text-left transition-colors cursor-pointer py-1"
-            >
-              {payoutModal.actionType === 'refund' ? '⇄ Switch to Reject Mode' : '⇄ Switch to Payout Mode'}
-            </button>
+      {/* BATCH CANCEL / REJECT MODAL */}
+      {rejectingBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-3">
+            <h3 className="text-sm font-black text-rose-900 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600" />
+              Cancel Transfer Batch
+            </h3>
+            <p className="text-xs text-slate-600">
+              Cancelling this batch will cancel all <strong>{rejectingBatch.attendeesCount}</strong> devotees, free their accommodation &amp; prasadam counts, and send an email with your reason.
+            </p>
+            <form onSubmit={handleRejectBatch} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Reason for Cancellation *</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={batchRejectReason}
+                  onChange={(e) => setBatchRejectReason(e.target.value)}
+                  placeholder="e.g. Bank UTR not found in bank statement / Duplicate submission"
+                  className="w-full p-2.5 rounded-xl border border-slate-300 text-xs outline-none focus:border-rose-500"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRejectingBatch(null)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={isRejectingBatch}
+                  className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isRejectingBatch ? 'Cancelling...' : 'Confirm Cancellation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
-            <div className="flex items-center gap-2 justify-end">
+      {/* BATCH SEND FOR CORRECTION MODAL */}
+      {correctingBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-amber-200 space-y-3">
+            <h3 className="text-sm font-black text-amber-900 flex items-center gap-1.5">
+              <Edit2 className="w-4 h-4 text-amber-600" />
+              Send Batch for Correction / Review
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              All <strong>{correctingBatch.attendeesCount}</strong> devotees will remain <strong>Pending</strong> (their accommodation &amp; prasadam counts will <strong>not</strong> be reduced). The user will receive an email with your note so they can edit and resubmit without starting over.
+            </p>
+            <form onSubmit={handleSendBatchCorrection} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">What needs to be corrected? *</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={batchCorrectionReason}
+                  onChange={(e) => setBatchCorrectionReason(e.target.value)}
+                  placeholder="e.g. Wrong UTR entered / Please upload clear bank receipt / Correct POC mobile number"
+                  className="w-full p-2.5 rounded-xl border border-amber-300 text-xs outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCorrectingBatch(null)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSendingBatchCorrection}
+                  className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isSendingBatchCorrection ? 'Sending...' : 'Send for Correction'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* BATCH INSPECT MODAL */}
+      {inspectingBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center font-bold">
+                  <Landmark className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Batch Transaction Inspection</h3>
+                  <p className="text-[10.5px] text-slate-500">Full audit details for this transfer submission</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingBatch(null)}
+                className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Center:</span>
+                <span className="font-bold text-slate-900">{inspectingBatch.centerName}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">POC:</span>
+                <span className="font-bold text-slate-900">{inspectingBatch.pocName} ({inspectingBatch.pocContact})</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Method:</span>
+                <span className="font-bold text-slate-900">
+                  {inspectingBatch.isRazorpay
+                    ? 'Razorpay Online Gateway'
+                    : inspectingBatch.isItt
+                      ? 'Inter-Temple Transfer (ITT)'
+                      : inspectingBatch.isIdt
+                        ? 'IDT Dept Transfer'
+                        : (inspectingBatch.paymentMethod || 'Other')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">
+                  {inspectingBatch.isRazorpay ? 'Razorpay Payment ID:' : 'Reference / UTR:'}
+                </span>
+                <span className="font-mono font-bold text-slate-900 select-all">
+                  {inspectingBatch.paymentId || inspectingBatch.transactionRef || '—'}
+                </span>
+              </div>
+              {inspectingBatch.orderId && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Razorpay Order ID:</span>
+                  <span className="font-mono text-slate-700 select-all">{inspectingBatch.orderId}</span>
+                </div>
+              )}
+              {inspectingBatch.couponCode && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Coupon / Waiver Code:</span>
+                  <span className="font-bold text-orange-800">{inspectingBatch.couponCode}</span>
+                </div>
+              )}
+              {inspectingBatch.deductionSource && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Project Name (as per SERP):</span>
+                  <span className="font-bold text-sky-900">{inspectingBatch.deductionSource}</span>
+                </div>
+              )}
+              {inspectingBatch.passcode && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">IDT Passcode:</span>
+                  <span className="font-mono text-slate-700">{inspectingBatch.passcode}</span>
+                </div>
+              )}
+              {inspectingBatch.transactionDate && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Transaction Date:</span>
+                  <span className="font-mono font-bold text-slate-900">{formatDisplayDate(inspectingBatch.transactionDate)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-1 border-t border-slate-200 font-extrabold text-sm">
+                <span className="text-slate-800">Total Paid:</span>
+                <span className="text-emerald-700">₹{inspectingBatch.totalAmount.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            {inspectingBatch.screenshotUrl && (
+              <div className="space-y-1">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Receipt Proof:</span>
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-900 flex justify-center">
+                  <img src={inspectingBatch.screenshotUrl} alt="Receipt proof" className="max-h-60 object-contain" />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Devotees ({inspectingBatch.attendees.length}):</span>
+              <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2 bg-slate-50/50 space-y-1 text-xs">
+                {inspectingBatch.attendees.map((att: any, i: number) => (
+                  <div key={att.id} className="flex items-center justify-between text-slate-700">
+                    <span>{i + 1}. {att.name} ({att.track})</span>
+                    <span className="font-mono font-bold">₹{att.cost.toLocaleString('en-IN')}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setInspectingBatch(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+              >
+                Close Inspection
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECORD REFUND PAYOUT MODAL: Compact on Mobile */}
+      {payoutModal.isOpen && payoutModal.refund && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md w-full p-3.5 sm:p-5 shadow-2xl border border-slate-200 space-y-2.5 sm:space-y-3.5 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2 sm:pb-2.5 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold shrink-0">
+                  <Banknote className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                    {payoutModal.actionType === 'refund' ? 'Record Devotee Refund Payout' : 'Reject Refund Request'}
+                  </h3>
+                  <p className="text-[9.5px] sm:text-[11px] text-slate-500 truncate">
+                    Confirm payout transfer details for complete transparency
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setPayoutModal(prev => ({ ...prev, isOpen: false }))}
-                className="px-3 sm:px-4 py-1.5 rounded-lg sm:rounded-full text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={payoutModal.saving}
-                className={`flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-lg sm:rounded-full text-xs font-bold text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                  payoutModal.actionType === 'refund'
-                    ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-                    : 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20'
-                }`}
-              >
-                {payoutModal.saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{payoutModal.actionType === 'refund' ? 'Confirm & Mark Refunded' : 'Confirm Rejection'}</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </div>
-        </form>
-      </div>
-    </div>
-  )}
 
-  {/* VIEW REFUND RECEIPT / DETAILS AUDIT MODAL */}
-  {viewRefundReceipt && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${
-              viewRefundReceipt.status === 'refunded'
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-rose-50 text-rose-700'
-            }`}>
-              {viewRefundReceipt.status === 'refunded' ? <CheckCircle2 className="w-5 h-5" /> : <AlertTriangle className="w-5 h-5" />}
-            </div>
-            <div>
-              <h3 className="text-sm font-black text-slate-900">
-                {viewRefundReceipt.status === 'refunded' ? 'Refund Payout Receipt' : 'Refund Request Details (Rejected)'}
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                {viewRefundReceipt.status === 'refunded' ? 'Verified payout record & audit trail' : 'Rejection details & admin remarks'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setViewRefundReceipt(null)}
-            className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-xs">
-          {viewRefundReceipt.status === 'refunded' ? (
-            <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200/80 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] text-emerald-800 font-bold block uppercase tracking-wider">Refund Amount Transferred</span>
-                <span className="text-xl font-black text-emerald-700 block mt-0.5">₹{Number(viewRefundReceipt.refund_amount || 0).toLocaleString('en-IN')}</span>
+            {payoutModal.error && (
+              <div className="p-2 sm:p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-[11px] sm:text-xs rounded-lg sm:rounded-xl flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                <span>{payoutModal.error}</span>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px] border border-emerald-300">
-                Transferred
-              </span>
-            </div>
-          ) : (
-            <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] text-rose-800 font-bold block uppercase tracking-wider">Refund Status: Rejected</span>
-                <span className="text-xl font-black text-rose-700 block mt-0.5">₹{Number(viewRefundReceipt.refund_amount || 0).toLocaleString('en-IN')} Due</span>
+            )}
+
+            {/* Devotee & Payout Summary Card: Compact */}
+            <div className="p-2.5 sm:p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-1.5 text-[11px] sm:text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Devotee (POC):</span>
+                <span className="font-bold text-slate-900 truncate max-w-[200px]">{payoutModal.refund.poc_name} ({payoutModal.refund.poc_contact})</span>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px] border border-rose-300">
-                Rejected
-              </span>
-            </div>
-          )}
-
-          <div className="p-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Devotee (POC):</span>
-              <span className="font-bold text-slate-900">{viewRefundReceipt.poc_name}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Contact / WhatsApp:</span>
-              <span className="font-bold text-slate-900">{viewRefundReceipt.poc_contact}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Payout Target:</span>
-              <span className="font-mono font-bold text-slate-800">
-                {viewRefundReceipt.payout_type === 'UPI' ? viewRefundReceipt.upi_id : `${viewRefundReceipt.account_number} (${viewRefundReceipt.ifsc_code})`}
-              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Calculated Refund Amount:</span>
+                <span className="text-sm sm:text-base font-black text-emerald-700">₹{Number(payoutModal.refund.refund_amount).toLocaleString('en-IN')}</span>
+              </div>
+              <div className="pt-1.5 border-t border-amber-200/60 flex items-start justify-between">
+                <span className="text-slate-600">Transfer Target:</span>
+                <div className="text-right">
+                  {payoutModal.refund.payout_type === 'UPI' ? (
+                    <span className="font-mono font-bold text-slate-900">{payoutModal.refund.upi_id}</span>
+                  ) : (
+                    <div>
+                      <div className="font-mono font-bold text-slate-900">{payoutModal.refund.account_number}</div>
+                      <div className="text-[9.5px] sm:text-[10px] text-slate-500">IFSC: {payoutModal.refund.ifsc_code} &bull; {payoutModal.refund.account_name}</div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
-            {/* Original Payment Details */}
+            {/* Original Payment Information Card */}
             {(() => {
-              const origPay = getRefundOriginalPayment(viewRefundReceipt);
+              const origPay = getRefundOriginalPayment(payoutModal.refund);
               return (
-                <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2 text-[11px] sm:text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Original Payment:</span>
+                    <span className="text-slate-600 font-medium">Original Payment Method:</span>
                     <div>
                       {origPay.isIdt ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]">
-                          <Building2 className="w-3 h-3 text-amber-600" />
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px] sm:text-[11px]">
+                          <Building2 className="w-3.5 h-3.5 text-amber-700" />
                           <span>IDT (Inter-Department)</span>
                         </span>
                       ) : origPay.isItt ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-300 font-bold text-[10px]">
-                          <Landmark className="w-3 h-3 text-indigo-600" />
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300 font-bold text-[10px] sm:text-[11px]">
+                          <Landmark className="w-3.5 h-3.5 text-indigo-700" />
                           <span>ITT (Inter-Temple Transfer)</span>
                         </span>
                       ) : origPay.isRazorpay ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-300 font-bold text-[10px]">
-                          <CreditCard className="w-3 h-3 text-blue-600" />
-                          <span>Razorpay Online</span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 font-bold text-[10px] sm:text-[11px]">
+                          <CreditCard className="w-3.5 h-3.5 text-blue-700" />
+                          <span>Razorpay Online Gateway</span>
                         </span>
                       ) : origPay.isCash ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">
-                          <Banknote className="w-3 h-3 text-emerald-600" />
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-[10px] sm:text-[11px]">
+                          <Banknote className="w-3.5 h-3.5 text-emerald-700" />
                           <span>Cash Payment</span>
                         </span>
+                      ) : origPay.isCoupon ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300 font-bold text-[10px] sm:text-[11px]">
+                          <Tag className="w-3.5 h-3.5 text-purple-700" />
+                          <span>Coupon / Role Waiver</span>
+                        </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold text-[10px]">
-                          <span>{origPay.rawMethod || 'Standard'}</span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-800 font-bold text-[10px] sm:text-[11px]">
+                          <span>{origPay.rawMethod || 'Standard Payment'}</span>
                         </span>
                       )}
                     </div>
                   </div>
 
+                  {/* IDT Specific Details */}
                   {origPay.isIdt && (
-                    <>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-500">Project Name (as per SERP):</span>
+                    <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-amber-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-amber-200/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600">Project Name (as per SERP):</span>
                         <span className="font-bold text-slate-900 bg-amber-100/60 px-2 py-0.5 rounded border border-amber-300/80">{origPay.deductionSource || '—'}</span>
                       </div>
                       {origPay.voiceName && (
@@ -4590,10 +4670,10 @@ export default function CampRegistrationsAdminPage() {
                         </div>
                       )}
                       {origPay.passcode && (
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-500">IDT Passcode Used:</span>
-                          <span className="font-mono font-bold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300 flex items-center gap-1">
-                            <KeyRound className="w-2.5 h-2.5 text-amber-700" />
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-600">IDT Passcode Used:</span>
+                          <span className="font-mono font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded border border-amber-300 flex items-center gap-1 text-[11px]">
+                            <KeyRound className="w-3 h-3 text-amber-700" />
                             {origPay.passcode}
                           </span>
                         </div>
@@ -4604,111 +4684,385 @@ export default function CampRegistrationsAdminPage() {
                           <span className="font-medium text-slate-700">{origPay.parentTemple}</span>
                         </div>
                       )}
-                    </>
-                  )}
-
-                  {origPay.isItt && (
-                    <>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-500">Devotee Bank UTR:</span>
-                        <span className="font-mono font-bold text-slate-900 select-all">{origPay.txnRef || '—'}</span>
-                      </div>
-                      {origPay.screenshotUrl && (
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-500">Receipt Proof:</span>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
-                            className="text-indigo-600 hover:text-indigo-800 font-bold underline inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <FileText className="w-3 h-3" />
-                            View Receipt Image
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {origPay.isRazorpay && origPay.paymentId && (
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500">Razorpay Payment ID:</span>
-                      <span className="font-mono font-bold text-slate-900 select-all">{origPay.paymentId}</span>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500">Original Total Fee Paid:</span>
-                    <span className="font-bold text-slate-800">₹{Number(viewRefundReceipt.original_total_amount || 0).toLocaleString('en-IN')}</span>
+                  {/* ITT Specific Details */}
+                  {origPay.isItt && (
+                    <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-indigo-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-indigo-200/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600">Devotee Bank UTR / Ref:</span>
+                        <span className="font-mono font-bold text-slate-900 select-all">{origPay.txnRef || '—'}</span>
+                      </div>
+                      {origPay.screenshotUrl && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-600">Transfer Receipt Proof:</span>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
+                            className="text-indigo-600 hover:text-indigo-800 font-bold underline inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            View Proof Image
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Razorpay Specific Details */}
+                  {origPay.isRazorpay && (
+                    <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-blue-50/70 -mx-1 px-2.5 py-1.5 rounded-lg border border-blue-200/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600">Razorpay Payment ID:</span>
+                        <span className="font-mono font-bold text-slate-900 select-all">{origPay.paymentId || '—'}</span>
+                      </div>
+                      {origPay.orderId && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-600">Order ID:</span>
+                          <span className="font-mono text-slate-700 select-all">{origPay.orderId}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Coupon / Waiver Specific Details */}
+                  {origPay.couponCode && (
+                    <div className="pt-1.5 border-t border-slate-200/70 flex items-center justify-between">
+                      <span className="text-slate-600">Coupon Code:</span>
+                      <span className="font-mono font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">{origPay.couponCode}</span>
+                    </div>
+                  )}
+
+                  <div className="pt-1 border-t border-slate-200/60 flex items-center justify-between text-[10.5px] text-slate-500">
+                    <span>Original Total Fee Paid:</span>
+                    <span className="font-bold text-slate-800">₹{Number(payoutModal.refund.original_total_amount || 0).toLocaleString('en-IN')}</span>
                   </div>
                 </div>
               );
             })()}
-            {viewRefundReceipt.status === 'refunded' && (
-              <>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">Bank UTR / Transaction Ref:</span>
-                  <span className="font-mono font-bold text-slate-900">{viewRefundReceipt.payout_txn_ref || '—'}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">Payout Date:</span>
-                  <span className="font-bold text-slate-900">{formatDisplayDate(viewRefundReceipt.payout_date)}</span>
-                </div>
-              </>
-            )}
-            {viewRefundReceipt.processed_by && (
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Processed By:</span>
-                <span className="font-mono text-[11px] text-slate-700">{viewRefundReceipt.processed_by}</span>
-              </div>
-            )}
-            {viewRefundReceipt.status === 'rejected' && (
-              <div className="pt-2 border-t border-rose-200">
-                <span className="text-[10px] font-bold uppercase text-rose-500 block mb-1">Admin Rejection Remarks:</span>
-                <p className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 font-semibold text-rose-800 text-xs">
-                  {viewRefundReceipt.admin_notes || 'No remarks provided.'}
-                </p>
-              </div>
-            )}
-            {viewRefundReceipt.status === 'refunded' && viewRefundReceipt.admin_notes && (
-              <div className="pt-2 border-t border-slate-200/60 text-slate-600 italic">
-                &ldquo;{viewRefundReceipt.admin_notes}&rdquo;
-              </div>
-            )}
-          </div>
 
-          {/* If rejected, allow one-click action inside modal */}
-          {viewRefundReceipt.status === 'rejected' && (
-            <div className="flex gap-2 pt-1">
+            <form onSubmit={handleProcessPayout} className="space-y-2.5 sm:space-y-3">
+              {payoutModal.actionType === 'refund' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
+                  <div>
+                    <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
+                      Bank Transaction ID / UTR *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={payoutModal.txnRef}
+                      onChange={(e) => setPayoutModal({ ...payoutModal, txnRef: e.target.value })}
+                      placeholder="e.g. UPI/1234567890 or NEFT..."
+                      className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 focus:border-emerald-500 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
+                      Transfer Date *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={payoutModal.payoutDate}
+                      onChange={(e) => setPayoutModal({ ...payoutModal, payoutDate: e.target.value })}
+                      className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-emerald-500 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 mb-0.5">
+                  {payoutModal.actionType === 'refund' ? 'Admin Notes / Remarks (Optional)' : 'Rejection Reason / Remarks (Required) *'}
+                </label>
+                <textarea
+                  rows={2}
+                  required={payoutModal.actionType === 'reject'}
+                  value={payoutModal.notes}
+                  onChange={(e) => setPayoutModal({ ...payoutModal, notes: e.target.value })}
+                  placeholder={payoutModal.actionType === 'refund' ? 'e.g. Transferred via HDFC Current Account...' : 'e.g. Devotee requested withdrawal, wrong bank details, duplicate, etc.'}
+                  className="w-full px-2.5 sm:px-3 py-1.5 rounded-lg sm:rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-emerald-500 outline-none"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPayoutModal(prev => ({
+                    ...prev,
+                    actionType: prev.actionType === 'refund' ? 'reject' : 'refund'
+                  }))}
+                  className="text-[10.5px] sm:text-xs font-semibold text-slate-500 hover:text-amber-700 text-center sm:text-left transition-colors cursor-pointer py-1"
+                >
+                  {payoutModal.actionType === 'refund' ? '⇄ Switch to Reject Mode' : '⇄ Switch to Payout Mode'}
+                </button>
+
+                <div className="flex items-center gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setPayoutModal(prev => ({ ...prev, isOpen: false }))}
+                    className="px-3 sm:px-4 py-1.5 rounded-lg sm:rounded-full text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={payoutModal.saving}
+                    className={`flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-lg sm:rounded-full text-xs font-bold text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${payoutModal.actionType === 'refund'
+                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+                      : 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20'
+                      }`}
+                  >
+                    {payoutModal.saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{payoutModal.actionType === 'refund' ? 'Confirm & Mark Refunded' : 'Confirm Rejection'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* VIEW REFUND RECEIPT / DETAILS AUDIT MODAL */}
+      {viewRefundReceipt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${viewRefundReceipt.status === 'refunded'
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-rose-50 text-rose-700'
+                  }`}>
+                  {viewRefundReceipt.status === 'refunded' ? <CheckCircle2 className="w-5 h-5" /> : <AlertTriangle className="w-5 h-5" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    {viewRefundReceipt.status === 'refunded' ? 'Refund Payout Receipt' : 'Refund Request Details (Rejected)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {viewRefundReceipt.status === 'refunded' ? 'Verified payout record & audit trail' : 'Rejection details & admin remarks'}
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => {
-                  const target = viewRefundReceipt;
-                  setViewRefundReceipt(null);
-                  handleReopenRefund(target);
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                onClick={() => setViewRefundReceipt(null)}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reopen as Pending</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = viewRefundReceipt;
-                  setViewRefundReceipt(null);
-                  handleOpenPayoutModal(target, 'refund');
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
-              >
-                <Banknote className="w-3.5 h-3.5" />
-                <span>Record Payout Now</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          )}
+
+            <div className="space-y-3 text-xs">
+              {viewRefundReceipt.status === 'refunded' ? (
+                <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200/80 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] text-emerald-800 font-bold block uppercase tracking-wider">Refund Amount Transferred</span>
+                    <span className="text-xl font-black text-emerald-700 block mt-0.5">₹{Number(viewRefundReceipt.refund_amount || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px] border border-emerald-300">
+                    Transferred
+                  </span>
+                </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] text-rose-800 font-bold block uppercase tracking-wider">Refund Status: Rejected</span>
+                    <span className="text-xl font-black text-rose-700 block mt-0.5">₹{Number(viewRefundReceipt.refund_amount || 0).toLocaleString('en-IN')} Due</span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px] border border-rose-300">
+                    Rejected
+                  </span>
+                </div>
+              )}
+
+              <div className="p-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Devotee (POC):</span>
+                  <span className="font-bold text-slate-900">{viewRefundReceipt.poc_name}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Contact / WhatsApp:</span>
+                  <span className="font-bold text-slate-900">{viewRefundReceipt.poc_contact}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Payout Target:</span>
+                  <span className="font-mono font-bold text-slate-800">
+                    {viewRefundReceipt.payout_type === 'UPI' ? viewRefundReceipt.upi_id : `${viewRefundReceipt.account_number} (${viewRefundReceipt.ifsc_code})`}
+                  </span>
+                </div>
+
+                {/* Original Payment Details */}
+                {(() => {
+                  const origPay = getRefundOriginalPayment(viewRefundReceipt);
+                  return (
+                    <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">Original Payment:</span>
+                        <div>
+                          {origPay.isIdt ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]">
+                              <Building2 className="w-3 h-3 text-amber-600" />
+                              <span>IDT (Inter-Department)</span>
+                            </span>
+                          ) : origPay.isItt ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-300 font-bold text-[10px]">
+                              <Landmark className="w-3 h-3 text-indigo-600" />
+                              <span>ITT (Inter-Temple Transfer)</span>
+                            </span>
+                          ) : origPay.isRazorpay ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-300 font-bold text-[10px]">
+                              <CreditCard className="w-3 h-3 text-blue-600" />
+                              <span>Razorpay Online</span>
+                            </span>
+                          ) : origPay.isCash ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">
+                              <Banknote className="w-3 h-3 text-emerald-600" />
+                              <span>Cash Payment</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold text-[10px]">
+                              <span>{origPay.rawMethod || 'Standard'}</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {origPay.isIdt && (
+                        <>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-500">Project Name (as per SERP):</span>
+                            <span className="font-bold text-slate-900 bg-amber-100/60 px-2 py-0.5 rounded border border-amber-300/80">{origPay.deductionSource || '—'}</span>
+                          </div>
+                          {origPay.voiceName && (
+                            <div className="flex items-center justify-between text-[10.5px]">
+                              <span className="text-slate-500">Deduction Center:</span>
+                              <span className="font-bold text-slate-800">{origPay.voiceName}</span>
+                            </div>
+                          )}
+                          {origPay.passcode && (
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-500">IDT Passcode Used:</span>
+                              <span className="font-mono font-bold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300 flex items-center gap-1">
+                                <KeyRound className="w-2.5 h-2.5 text-amber-700" />
+                                {origPay.passcode}
+                              </span>
+                            </div>
+                          )}
+                          {origPay.parentTemple && (
+                            <div className="flex items-center justify-between text-[10px] text-slate-500">
+                              <span>Assigned Temple:</span>
+                              <span className="font-medium text-slate-700">{origPay.parentTemple}</span>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {origPay.isItt && (
+                        <>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-500">Devotee Bank UTR:</span>
+                            <span className="font-mono font-bold text-slate-900 select-all">{origPay.txnRef || '—'}</span>
+                          </div>
+                          {origPay.screenshotUrl && (
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-500">Receipt Proof:</span>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewScreenshotUrl(origPay.screenshotUrl || null)}
+                                className="text-indigo-600 hover:text-indigo-800 font-bold underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3" />
+                                View Receipt Image
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {origPay.isRazorpay && origPay.paymentId && (
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-500">Razorpay Payment ID:</span>
+                          <span className="font-mono font-bold text-slate-900 select-all">{origPay.paymentId}</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-500">Original Total Fee Paid:</span>
+                        <span className="font-bold text-slate-800">₹{Number(viewRefundReceipt.original_total_amount || 0).toLocaleString('en-IN')}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {viewRefundReceipt.status === 'refunded' && (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">Bank UTR / Transaction Ref:</span>
+                      <span className="font-mono font-bold text-slate-900">{viewRefundReceipt.payout_txn_ref || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">Payout Date:</span>
+                      <span className="font-bold text-slate-900">{formatDisplayDate(viewRefundReceipt.payout_date)}</span>
+                    </div>
+                  </>
+                )}
+                {viewRefundReceipt.processed_by && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Processed By:</span>
+                    <span className="font-mono text-[11px] text-slate-700">{viewRefundReceipt.processed_by}</span>
+                  </div>
+                )}
+                {viewRefundReceipt.status === 'rejected' && (
+                  <div className="pt-2 border-t border-rose-200">
+                    <span className="text-[10px] font-bold uppercase text-rose-500 block mb-1">Admin Rejection Remarks:</span>
+                    <p className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 font-semibold text-rose-800 text-xs">
+                      {viewRefundReceipt.admin_notes || 'No remarks provided.'}
+                    </p>
+                  </div>
+                )}
+                {viewRefundReceipt.status === 'refunded' && viewRefundReceipt.admin_notes && (
+                  <div className="pt-2 border-t border-slate-200/60 text-slate-600 italic">
+                    &ldquo;{viewRefundReceipt.admin_notes}&rdquo;
+                  </div>
+                )}
+              </div>
+
+              {/* If rejected, allow one-click action inside modal */}
+              {viewRefundReceipt.status === 'rejected' && (
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewRefundReceipt;
+                      setViewRefundReceipt(null);
+                      handleReopenRefund(target);
+                    }}
+                    className="flex-1 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reopen as Pending</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewRefundReceipt;
+                      setViewRefundReceipt(null);
+                      handleOpenPayoutModal(target, 'refund');
+                    }}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>Record Payout Now</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
-  )}
+      )}
 
       {/* ITT / IDT VIEW DETAILS MODAL */}
       {viewDetailsReg && (
@@ -4716,9 +5070,8 @@ export default function CampRegistrationsAdminPage() {
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
-                <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${
-                  viewDetailsReg.payment_method === 'IDT' ? 'bg-amber-50 text-amber-700' : 'bg-teal-50 text-teal-700'
-                }`}>
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${viewDetailsReg.payment_method === 'IDT' ? 'bg-amber-50 text-amber-700' : 'bg-teal-50 text-teal-700'
+                  }`}>
                   {viewDetailsReg.payment_method === 'IDT' ? <ShieldCheck className="w-5 h-5" /> : <Landmark className="w-5 h-5" />}
                 </div>
                 <div>
@@ -4793,13 +5146,11 @@ export default function CampRegistrationsAdminPage() {
             </div>
 
             {/* Verification Audit */}
-            <div className={`p-4 rounded-2xl border text-xs space-y-2 ${
-              viewDetailsReg.payment_method === 'IDT' ? 'bg-amber-50/50 border-amber-200/80' : 'bg-teal-50/50 border-teal-200/80'
-            }`}>
+            <div className={`p-4 rounded-2xl border text-xs space-y-2 ${viewDetailsReg.payment_method === 'IDT' ? 'bg-amber-50/50 border-amber-200/80' : 'bg-teal-50/50 border-teal-200/80'
+              }`}>
               <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/60">
-                <span className={`font-bold uppercase tracking-wider text-[11px] ${
-                  viewDetailsReg.payment_method === 'IDT' ? 'text-amber-950' : 'text-teal-950'
-                }`}>
+                <span className={`font-bold uppercase tracking-wider text-[11px] ${viewDetailsReg.payment_method === 'IDT' ? 'text-amber-950' : 'text-teal-950'
+                  }`}>
                   {viewDetailsReg.payment_method === 'IDT' ? 'IDT Settlement Record' : 'Bank Verification Record'}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
@@ -4926,9 +5277,8 @@ export default function CampRegistrationsAdminPage() {
           <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[94vh] sm:max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
-                <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${
-                  verifyingReg.payment_method === 'IDT' ? 'bg-amber-50 text-amber-700' : 'bg-teal-50 text-teal-700'
-                }`}>
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${verifyingReg.payment_method === 'IDT' ? 'bg-amber-50 text-amber-700' : 'bg-teal-50 text-teal-700'
+                  }`}>
                   {verifyingReg.payment_method === 'IDT' ? <ShieldCheck className="w-5 h-5" /> : <Landmark className="w-5 h-5" />}
                 </div>
                 <div>
@@ -5046,14 +5396,12 @@ export default function CampRegistrationsAdminPage() {
 
             {/* Devotee Provided Ref & Date */}
             {(verifyingReg.transaction_ref || verifyingReg.transaction_date) && (
-              <div className={`p-2.5 rounded-xl border text-xs grid grid-cols-1 ${verifyingReg.transaction_date && verifyingReg.transaction_ref ? 'sm:grid-cols-2' : ''} gap-2.5 ${
-                verifyingReg.payment_method === 'IDT' ? 'bg-amber-50/60 border-amber-200' : 'bg-teal-50/60 border-teal-200'
-              }`}>
+              <div className={`p-2.5 rounded-xl border text-xs grid grid-cols-1 ${verifyingReg.transaction_date && verifyingReg.transaction_ref ? 'sm:grid-cols-2' : ''} gap-2.5 ${verifyingReg.payment_method === 'IDT' ? 'bg-amber-50/60 border-amber-200' : 'bg-teal-50/60 border-teal-200'
+                }`}>
                 {verifyingReg.transaction_ref && (
                   <div>
-                    <span className={`text-[10px] uppercase font-bold block ${
-                      verifyingReg.payment_method === 'IDT' ? 'text-amber-800' : 'text-teal-800'
-                    }`}>
+                    <span className={`text-[10px] uppercase font-bold block ${verifyingReg.payment_method === 'IDT' ? 'text-amber-800' : 'text-teal-800'
+                      }`}>
                       {verifyingReg.payment_method === 'IDT' ? 'Devotee / Center IDT Reference' : 'Devotee Provided UTR / Reference'}
                     </span>
                     <span className="font-mono font-bold text-slate-900 text-xs">{verifyingReg.transaction_ref}</span>
@@ -5061,9 +5409,8 @@ export default function CampRegistrationsAdminPage() {
                 )}
                 {verifyingReg.transaction_date && (
                   <div>
-                    <span className={`text-[10px] uppercase font-bold block ${
-                      verifyingReg.payment_method === 'IDT' ? 'text-amber-800' : 'text-teal-800'
-                    }`}>
+                    <span className={`text-[10px] uppercase font-bold block ${verifyingReg.payment_method === 'IDT' ? 'text-amber-800' : 'text-teal-800'
+                      }`}>
                       Devotee Transaction Date
                     </span>
                     <span className="font-bold text-slate-900 text-xs flex items-center gap-1 mt-0.5">
@@ -5185,11 +5532,10 @@ export default function CampRegistrationsAdminPage() {
                     type="button"
                     disabled={isApproving}
                     onClick={handleConfirmApproval}
-                    className={`flex-1 py-2.5 text-white font-bold rounded-xl text-xs shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer text-center ${
-                      verifyingReg.payment_method === 'IDT'
-                        ? 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 shadow-amber-600/20'
-                        : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/20'
-                    }`}
+                    className={`flex-1 py-2.5 text-white font-bold rounded-xl text-xs shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer text-center ${verifyingReg.payment_method === 'IDT'
+                      ? 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 shadow-amber-600/20'
+                      : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/20'
+                      }`}
                   >
                     {isApproving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                     <span>
@@ -5838,7 +6184,7 @@ export default function CampRegistrationsAdminPage() {
               >
                 <X className="w-5 h-5" />
               </button>
-              
+
               <div className="flex items-center gap-3.5">
                 <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-inner">
                   <CheckCircle2 className="w-7 h-7" />

@@ -1388,6 +1388,87 @@ export async function sendCampTransferRejectedPocEmail(params: {
     });
 }
 
+export async function sendCampTransferCorrectionEmail(params: {
+    pocEmail: string;
+    pocName: string;
+    campTitle: string;
+    participantCount: number;
+    paymentMethod: string;
+    transactionRef?: string;
+    correctionReason: string;
+    campDashboardUrl?: string;
+}) {
+    const {
+        pocEmail,
+        pocName,
+        campTitle,
+        participantCount,
+        paymentMethod,
+        transactionRef,
+        correctionReason,
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp'
+    } = params;
+
+    const paymentLabel = paymentMethod === 'INTER_TEMPLE_TRANSFER' || paymentMethod === 'ITT'
+        ? 'ISKCON to ISKCON Transfer (ITT)'
+        : (paymentMethod === 'IDT' ? 'Department Transfer (IDT)' : paymentMethod);
+
+    const subject = `Correction Needed: ${campTitle} Transfer Details [Seats Preserved]`;
+
+    const htmlBody = `
+        <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${pocName}</strong>,</p>
+        <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+            Our accounts team reviewed your <strong>${paymentLabel}</strong> submission for <strong>${campTitle}</strong> (${participantCount} participant(s)) and needs a quick correction before approving it.
+        </p>
+
+        <div style="background-color: #fffbeb; border: 1.5px solid #fcd34d; border-radius: 12px; padding: 20px; margin: 22px 0;">
+            <div style="margin-bottom: 12px;">
+                <span style="font-size: 13px; font-weight: 800; color: #92400e; text-transform: uppercase; letter-spacing: 0.05em;">
+                    ✏️ Status: Sent Back for Correction (Seats &amp; Prasadam Preserved)
+                </span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600; width: 38%;">Camp Event:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${campTitle}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Payment Mode:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${paymentLabel}</td>
+                </tr>
+                ${transactionRef ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Submitted Ref / UTR:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 800; font-family: monospace;">${transactionRef}</td>
+                </tr>
+                ` : ''}
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600; vertical-align: top;">Correction Note:</td>
+                    <td style="padding: 6px 0; color: #b45309; font-weight: 800;">${correctionReason}</td>
+                </tr>
+            </table>
+        </div>
+
+        <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+            <strong>Good news:</strong> Your devotees&apos; accommodation and prasadam spots are still reserved as <strong>Pending</strong>. You do <strong>not</strong> need to re-register from the beginning. Simply click below to update your payment or basic details and resubmit:
+        </p>
+
+        <div style="text-align: center; margin: 24px 0;">
+            <a href="${campDashboardUrl}" style="display: inline-block; background-color: #d97706; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+                Edit &amp; Resubmit Details
+            </a>
+        </div>
+    `;
+
+    const htmlContent = getEmailWrapper('Correction Requested', htmlBody);
+
+    return await dispatchEmail({
+        to: pocEmail,
+        subject: subject,
+        html: htmlContent,
+    });
+}
+
 
 
 

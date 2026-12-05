@@ -3,7 +3,7 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
-import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail } from '@/lib/utils/email';
+import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail } from '@/lib/utils/email';
 
 import { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
@@ -679,6 +679,23 @@ async function dispatchCampPassesForVerifiedRegistrations(regs: any[]) {
 /**
  * Verify and approve an Inter-Temple Transfer (ITT) registration
  */
+let _correctionColsEnsured = false;
+async function ensureCorrectionColumns() {
+  if (_correctionColsEnsured) return;
+  try {
+    await query(`
+      ALTER TABLE camp_registrations
+        ADD COLUMN IF NOT EXISTS correction_requested BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS correction_reason TEXT,
+        ADD COLUMN IF NOT EXISTS correction_requested_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS correction_requested_by TEXT
+    `);
+    _correctionColsEnsured = true;
+  } catch (e) {
+    console.warn('[ensureCorrectionColumns] schema check warning:', e);
+  }
+}
+
 export async function verifyAndApproveCampRegistrationAction(
   registrationId: string,
   data: { transactionId: string; receivedDate: string; remarks?: string }
@@ -700,12 +717,13 @@ export async function verifyAndApproveCampRegistrationAction(
     const campId = regLookup.rows[0].camp_id;
 
     if (!isSuperAdmin) {
-      const hasPerm = campAllocations.some(a => a.camp_id === campId && ['payment_approvals', 'both'].includes(a.permission_type));
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(campId) && ['payment_approvals', 'both'].includes(a.permission_type));
       if (!hasPerm) {
         return { success: false, error: 'Forbidden: Payment Approvals desk permission required to approve registrations for this camp.' };
       }
     }
 
+    await ensureCorrectionColumns();
     const adminIdentifier = user.email || user.id;
 
     const sql = `
@@ -714,6 +732,8 @@ export async function verifyAndApproveCampRegistrationAction(
         payment_status = 'completed',
         payment_id = $1,
         payment_date = $2,
+        correction_requested = false,
+        correction_reason = NULL,
         verified_at = NOW(),
         verified_by = $3,
         updated_at = NOW()
@@ -760,14 +780,15 @@ export async function rejectCampRegistrationAction(
     const campId = regLookup.rows[0].camp_id;
 
     if (!isSuperAdmin) {
-      const hasPerm = campAllocations.some(a => a.camp_id === campId && ['payment_approvals', 'both'].includes(a.permission_type));
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(campId) && ['payment_approvals', 'both'].includes(a.permission_type));
       if (!hasPerm) {
-        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to reject registrations for this camp.' };
+        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to cancel/reject registrations for this camp.' };
       }
     }
 
+    await ensureCorrectionColumns();
     const adminIdentifier = user.email || user.id;
-    const cleanReason = (reason || 'Transfer verification rejected by admin').trim();
+    const cleanReason = (reason || 'Transfer verification cancelled by admin').trim();
 
     const sql = `
       UPDATE camp_registrations
@@ -776,6 +797,7 @@ export async function rejectCampRegistrationAction(
         is_cancelled = true,
         cancelled_at = NOW(),
         cancellation_reason = $1,
+        correction_requested = false,
         verified_at = NOW(),
         verified_by = $2,
         updated_at = NOW()
@@ -837,12 +859,13 @@ export async function verifyAndApproveCampBatchAction(
         return { success: false, error: 'No matching transaction records found.' };
       }
       const targetCampId = checkRes.rows[0].camp_id;
-      const hasPerm = campAllocations.some(a => a.camp_id === targetCampId && ['payment_approvals', 'both'].includes(a.permission_type));
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(targetCampId) && ['payment_approvals', 'both'].includes(a.permission_type));
       if (!hasPerm) {
         return { success: false, error: 'Forbidden: Payment Approvals desk permission required to approve batches for this camp.' };
       }
     }
 
+    await ensureCorrectionColumns();
     if (!data.transactionId || !data.transactionId.trim()) {
       return { success: false, error: 'Transaction ID / UTR is required for verification.' };
     }
@@ -858,6 +881,8 @@ export async function verifyAndApproveCampBatchAction(
         payment_status = 'completed',
         payment_id = $1,
         payment_date = $2,
+        correction_requested = false,
+        correction_reason = NULL,
         verified_at = NOW(),
         verified_by = $3,
         updated_at = NOW()
@@ -907,14 +932,15 @@ export async function rejectCampBatchAction(
         return { success: false, error: 'No matching transaction records found.' };
       }
       const targetCampId = checkRes.rows[0].camp_id;
-      const hasPerm = campAllocations.some(a => a.camp_id === targetCampId && ['payment_approvals', 'both'].includes(a.permission_type));
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(targetCampId) && ['payment_approvals', 'both'].includes(a.permission_type));
       if (!hasPerm) {
-        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to reject batches for this camp.' };
+        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to cancel/reject batches for this camp.' };
       }
     }
 
+    await ensureCorrectionColumns();
     const adminIdentifier = user.email || user.id;
-    const cleanReason = (reason || 'Payment batch rejected by admin').trim();
+    const cleanReason = (reason || 'Payment batch cancelled by admin').trim();
 
     const sql = `
       UPDATE camp_registrations
@@ -923,6 +949,7 @@ export async function rejectCampBatchAction(
         is_cancelled = true,
         cancelled_at = NOW(),
         cancellation_reason = $1,
+        correction_requested = false,
         verified_at = NOW(),
         verified_by = $2,
         updated_at = NOW()
@@ -964,6 +991,163 @@ export async function rejectCampBatchAction(
     return { success: true, count: res.rows.length };
   } catch (error: any) {
     console.error('rejectCampBatchAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Super Admin / Payment Desk: Send an entire pending transfer batch (IDT / ITT) back for user correction.
+ * Keeps payment_status = 'processing' and is_cancelled = false so accommodation & prasadam counts stay reserved.
+ */
+export async function requestCorrectionCampBatchAction(
+  batchId: string,
+  reason: string
+) {
+  try {
+    const { user, isSuperAdmin, campAllocations } = await verifyAdminAuth();
+    if (!isSuperAdmin) {
+      const checkRes = await query(
+        'SELECT camp_id FROM camp_registrations WHERE group_id = $1 OR payment_id = $1 OR id::text = $1 LIMIT 1',
+        [batchId]
+      );
+      if (checkRes.rows.length === 0) {
+        return { success: false, error: 'No matching transaction records found.' };
+      }
+      const targetCampId = checkRes.rows[0].camp_id;
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(targetCampId) && ['payment_approvals', 'both'].includes(a.permission_type));
+      if (!hasPerm) {
+        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to request corrections for this camp.' };
+      }
+    }
+
+    await ensureCorrectionColumns();
+    const adminIdentifier = user.email || user.id;
+    const cleanReason = (reason || '').trim();
+    if (!cleanReason) {
+      return { success: false, error: 'Please provide a reason / correction note for the user.' };
+    }
+
+    const sql = `
+      UPDATE camp_registrations
+      SET 
+        correction_requested = true,
+        correction_reason = $1,
+        correction_requested_at = NOW(),
+        correction_requested_by = $2,
+        updated_at = NOW()
+      WHERE (group_id = $3 OR payment_id = $3 OR id::text = $3)
+        AND COALESCE(is_cancelled, false) = false
+        AND payment_status = 'processing'
+      RETURNING *
+    `;
+
+    const res = await query(sql, [cleanReason, adminIdentifier, batchId]);
+
+    if (res.rows.length === 0) {
+      return { success: false, error: 'No active pending records found to send for correction.' };
+    }
+
+    const firstReg = res.rows[0];
+    const campId = firstReg.camp_id;
+    const pocEmail = (firstReg?.email || firstReg?.poc_contact || '').trim().toLowerCase();
+    if (pocEmail && pocEmail.includes('@')) {
+      query('SELECT title FROM camps WHERE id = $1', [campId])
+        .then(cRes => {
+          const campTitle = cRes.rows[0]?.title || 'Camp Retreat';
+          return sendCampTransferCorrectionEmail({
+            pocEmail,
+            pocName: firstReg.poc_name || 'Camp Coordinator',
+            campTitle,
+            participantCount: res.rows.length,
+            paymentMethod: firstReg.payment_method || 'IDT',
+            transactionRef: firstReg.transaction_ref || firstReg.payment_id || undefined,
+            correctionReason: cleanReason,
+          });
+        })
+        .catch(err => console.warn('[requestCorrectionCampBatchAction] Correction email error:', err));
+    }
+
+    revalidatePath(`/dashboard/admin/camps/${campId}/registrations`);
+    revalidatePath(`/dashboard/admin/camps`);
+    return { success: true, count: res.rows.length };
+  } catch (error: any) {
+    console.error('requestCorrectionCampBatchAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Super Admin / Payment Desk: Send a single pending transfer registration back for correction.
+ * Keeps payment_status = 'processing' and is_cancelled = false so accommodation & prasadam counts stay reserved.
+ */
+export async function requestCorrectionCampRegistrationAction(
+  registrationId: string,
+  reason: string
+) {
+  try {
+    const { user, isSuperAdmin, campAllocations } = await verifyAdminAuth();
+    const regLookup = await query('SELECT camp_id FROM camp_registrations WHERE id = $1', [registrationId]);
+    if (regLookup.rows.length === 0) {
+      return { success: false, error: 'Registration record not found' };
+    }
+    const campId = regLookup.rows[0].camp_id;
+
+    if (!isSuperAdmin) {
+      const hasPerm = campAllocations.some(a => String(a.camp_id) === String(campId) && ['payment_approvals', 'both'].includes(a.permission_type));
+      if (!hasPerm) {
+        return { success: false, error: 'Forbidden: Payment Approvals desk permission required to request corrections for this camp.' };
+      }
+    }
+
+    await ensureCorrectionColumns();
+    const adminIdentifier = user.email || user.id;
+    const cleanReason = (reason || '').trim();
+    if (!cleanReason) {
+      return { success: false, error: 'Please provide a reason / correction note for the user.' };
+    }
+
+    const res = await query(
+      `UPDATE camp_registrations
+       SET 
+         correction_requested = true,
+         correction_reason = $1,
+         correction_requested_at = NOW(),
+         correction_requested_by = $2,
+         updated_at = NOW()
+       WHERE id = $3
+         AND COALESCE(is_cancelled, false) = false
+         AND payment_status = 'processing'
+       RETURNING *`,
+      [cleanReason, adminIdentifier, registrationId]
+    );
+
+    if (res.rows.length === 0) {
+      return { success: false, error: 'Registration is not in pending state or not found.' };
+    }
+
+    const reg = res.rows[0];
+    const pocEmail = (reg.email || reg.poc_contact || '').trim().toLowerCase();
+    if (pocEmail && pocEmail.includes('@')) {
+      query('SELECT title FROM camps WHERE id = $1', [reg.camp_id])
+        .then(cRes => {
+          const campTitle = cRes.rows[0]?.title || 'Camp Retreat';
+          return sendCampTransferCorrectionEmail({
+            pocEmail,
+            pocName: reg.participant_name || reg.poc_name || 'Participant',
+            campTitle,
+            participantCount: 1,
+            paymentMethod: reg.payment_method || 'IDT',
+            transactionRef: reg.transaction_ref || reg.payment_id || undefined,
+            correctionReason: cleanReason,
+          });
+        })
+        .catch(err => console.warn('[requestCorrectionCampRegistrationAction] Correction email error:', err));
+    }
+
+    revalidatePath(`/dashboard/admin/camps/${reg.camp_id}/registrations`);
+    return { success: true, registration: reg as CampRegistration };
+  } catch (error: any) {
+    console.error('requestCorrectionCampRegistrationAction error:', error);
     return { success: false, error: error.message };
   }
 }
