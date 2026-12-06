@@ -78,21 +78,21 @@ export default function MembershipCard() {
                           (userData?.parentTemple || userData?.hierarchy?.parentTemple);
 
     return (
-        <div className="group relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-xl border border-white/10 transition-all duration-300 hover:shadow-orange-900/20">
+        <div className="group relative overflow-hidden bg-gradient-to-br from-teal-950 via-emerald-950 to-slate-900 rounded-2xl p-4 sm:p-5 shadow-lg border border-amber-400/25 transition-all duration-300 hover:shadow-teal-950/35">
             {/* Background Decorations */}
-            <div className="absolute top-0 right-0 w-32 h-32 bg-orange-500/10 rounded-full blur-3xl -mr-16 -mt-16 group-hover:bg-orange-500/20 transition-all" />
-            <div className="absolute bottom-0 left-0 w-24 h-24 bg-blue-500/10 rounded-full blur-2xl -ml-12 -mb-12" />
+            <div className="absolute top-0 right-0 w-32 h-32 bg-amber-400/10 rounded-full blur-3xl -mr-16 -mt-16 group-hover:bg-amber-400/20 transition-all" />
+            <div className="absolute bottom-0 left-0 w-24 h-24 bg-teal-400/15 rounded-full blur-2xl -ml-12 -mb-12" />
 
             <div className="relative z-10">
-                <div className="flex items-center justify-between mb-3.5 sm:mb-4">
-                    <div className="flex items-center gap-3">
-                        <div className="p-2 rounded-xl bg-gradient-to-br from-orange-400 to-rose-500 text-white shadow-md">
-                            <Shield className="w-5 h-5" />
+                <div className="flex items-center justify-between gap-2 mb-3.5 sm:mb-4">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="p-2 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shrink-0">
+                            <Shield className="w-4 h-4 sm:w-5 sm:h-5" />
                         </div>
-                        <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">Membership Status</h2>
+                        <h2 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">Membership Status</h2>
                     </div>
                     {membershipId && (
-                        <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold uppercase tracking-wider border border-emerald-500/20">
+                        <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-bold uppercase tracking-wider border border-amber-400/25 shrink-0">
                             <CheckCircle2 className="w-3 h-3" />
                             Verified
                         </div>
@@ -101,17 +101,17 @@ export default function MembershipCard() {
 
                 {membershipId ? (
                     <div className="space-y-3">
-                        <div className="relative p-3.5 sm:p-4 rounded-xl bg-white/5 border border-white/10 overflow-hidden group/id">
-                            <div className="absolute inset-0 bg-gradient-to-r from-orange-500/5 via-transparent to-transparent opacity-0 group-hover/id:opacity-100 transition-opacity" />
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em] mb-1">Membership ID</p>
-                            <div className="flex items-center justify-between">
-                                <span className="text-xl sm:text-2xl font-black text-white tracking-widest font-mono">
+                        <div className="relative p-3.5 sm:p-4 rounded-xl bg-white/5 border border-amber-400/20 overflow-hidden group/id">
+                            <div className="absolute inset-0 bg-gradient-to-r from-amber-500/5 via-transparent to-transparent opacity-0 group-hover/id:opacity-100 transition-opacity" />
+                            <p className="text-[10px] font-bold text-amber-200/80 uppercase tracking-[0.2em] mb-1">Membership ID</p>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-lg sm:text-2xl font-black text-amber-100 tracking-widest font-mono truncate">
                                     {membershipId}
                                 </span>
-                                <CreditCard className="w-6 h-6 text-orange-500/50 group-hover/id:scale-110 transition-transform" />
+                                <CreditCard className="w-5 h-5 sm:w-6 sm:h-6 text-amber-400/60 group-hover/id:scale-110 transition-transform shrink-0" />
                             </div>
                         </div>
-                        <p className="text-xs text-slate-400 font-medium px-1">
+                        <p className="text-xs text-amber-100/70 font-medium px-1">
                             Use this ID for all official communications and events.
                         </p>
                     </div>
