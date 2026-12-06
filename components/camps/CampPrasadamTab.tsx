@@ -500,10 +500,33 @@ export default function CampPrasadamTab({
     const turnoutRate = totalScheduledMeals > 0 ? Math.round((totalTakenMeals / totalScheduledMeals) * 100) : 0;
     const pendingRate = totalScheduledMeals > 0 ? Math.round((totalRemainingMeals / totalScheduledMeals) * 100) : 0;
 
+    // Peak single-session headcounts across BF, LN, DN, Milk
+    const sessionBuckets = [
+      { name: 'BF', eligible: bfEligible, taken: bfTaken, remaining: Math.max(0, bfEligible - bfTaken), guest: guestByMeal.bf },
+      { name: 'LN', eligible: lnEligible, taken: lnTaken, remaining: Math.max(0, lnEligible - lnTaken), guest: guestByMeal.ln },
+      { name: 'DN', eligible: dnEligible, taken: dnTaken, remaining: Math.max(0, dnEligible - dnTaken), guest: guestByMeal.dn },
+      { name: 'MILK', eligible: mlEligible, taken: mlTaken, remaining: Math.max(0, mlEligible - mlTaken), guest: guestByMeal.ml },
+    ];
+    const peakScheduledBucket = sessionBuckets.reduce((best, cur) => (cur.eligible > best.eligible ? cur : best), sessionBuckets[0]);
+    const peakScheduled = peakScheduledBucket.eligible;
+    const peakSessionName = peakScheduledBucket.name;
+    const peakTakenDevotees = Math.max(...sessionBuckets.map((s) => s.taken));
+    const peakGuests = Math.max(...sessionBuckets.map((s) => s.guest));
+    const peakTakenTotal = Math.max(...sessionBuckets.map((s) => s.taken + s.guest));
+    const peakRemaining = Math.max(...sessionBuckets.map((s) => s.remaining));
+    const peakPendingRate = peakScheduled > 0 ? Math.round((peakRemaining / peakScheduled) * 100) : 0;
+
     return {
       totalScheduledMeals,
       totalTakenMeals,
       totalRemainingMeals,
+      peakScheduled,
+      peakSessionName,
+      peakTakenDevotees,
+      peakGuests,
+      peakTakenTotal,
+      peakRemaining,
+      peakPendingRate,
       turnoutRate,
       pendingRate,
       devoteeCount: filteredDevotees.length,
@@ -516,7 +539,7 @@ export default function CampPrasadamTab({
       ml: { eligible: mlEligible, taken: mlTaken, remaining: Math.max(0, mlEligible - mlTaken) },
       dateLabel: activeDateObj?.label || (selectedDate === 'all' || !selectedDate ? 'All Dates' : selectedDate),
     };
-  }, [filteredDevotees, selectedDate, selectedMeal, activeDateObj]);
+  }, [filteredDevotees, selectedDate, selectedMeal, activeDateObj, guestByMeal]);
 
   // Kitchen Session Headcounts (BF, LN, DN, MILK) aggregated for active date scope
   const kitchenSessionCounts = useMemo(() => {
@@ -1271,58 +1294,58 @@ export default function CampPrasadamTab({
         <div className="space-y-2 sm:space-y-4 animate-in fade-in duration-150">
           {/* Devotee Prasadam Summary Cards (Dynamic by Date & Filters - Includes Devotees & Extra Guests) */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-3">
-            {/* Card 1: Total Expected Meals */}
+            {/* Card 1: Total Expected Meals (Peak Session) */}
             <div className="p-2 sm:p-3.5 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs transition-all hover:border-slate-300 flex flex-col justify-between">
               <span className="text-[8px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">
-                Total Scheduled
+                Total Scheduled (Peak)
               </span>
               <div className="text-base sm:text-2xl font-black text-slate-900 leading-tight my-0.5 sm:my-1">
-                {devoteeStats.totalScheduledMeals}
+                {devoteeStats.peakScheduled}
               </div>
-              <span className="text-[7.5px] sm:text-[10px] text-slate-500 font-medium truncate block leading-tight">
-                {devoteeStats.devoteeCount} Devotees &bull; {devoteeStats.dateLabel}
+              <span className="text-[7.5px] sm:text-[10px] text-slate-500 font-medium truncate block leading-tight" title={`${devoteeStats.totalScheduledMeals} total meal plates across sessions`}>
+                Peak: {devoteeStats.peakSessionName} &bull; {devoteeStats.totalScheduledMeals} plates
               </span>
             </div>
 
-            {/* Card 2: Prasadam Taken (Honored Devotees + Extra Guests) */}
+            {/* Card 2: Prasadam Taken (Peak Honored Devotees + Extra Guests) */}
             <div className="p-2 sm:p-3.5 rounded-xl sm:rounded-2xl bg-emerald-50/70 border border-emerald-200/80 shadow-2xs transition-all hover:border-emerald-300 flex flex-col justify-between">
               <span className="text-[8px] sm:text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
                 <CheckCircle2 className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />
-                <span className="truncate">Prasadam Taken</span>
+                <span className="truncate">Prasadam Taken (Peak)</span>
               </span>
               <div className="text-base sm:text-2xl font-black text-emerald-800 leading-tight my-0.5 sm:my-1">
-                {devoteeStats.totalTakenMeals + guestCountForScope}
+                {devoteeStats.peakTakenTotal}
               </div>
               <span className="text-[7.5px] sm:text-[10px] text-emerald-700 font-medium truncate block leading-tight">
-                {devoteeStats.totalTakenMeals} Devotees + {guestCountForScope} Guests
+                {devoteeStats.peakTakenDevotees} Devotees + {devoteeStats.peakGuests} Guests
               </span>
             </div>
 
-            {/* Card 3: Guests Honored (No QR) */}
+            {/* Card 3: Guests Honored (No QR - Peak) */}
             <div className="p-2 sm:p-3.5 rounded-xl sm:rounded-2xl bg-indigo-50/70 border border-indigo-200/80 shadow-2xs transition-all hover:border-indigo-300 flex flex-col justify-between">
               <span className="text-[8px] sm:text-[10px] font-bold text-indigo-700 uppercase tracking-wider flex items-center gap-1">
                 <PlusCircle className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 text-indigo-600 shrink-0" />
                 <span className="truncate">Guests (No QR)</span>
               </span>
               <div className="text-base sm:text-2xl font-black text-indigo-900 leading-tight my-0.5 sm:my-1">
-                +{guestCountForScope}
+                +{devoteeStats.peakGuests}
               </div>
               <span className="text-[7.5px] sm:text-[10px] text-indigo-700 font-medium truncate block leading-tight">
-                Walk-ins &amp; VIPs
+                Peak session &bull; +{guestCountForScope} total
               </span>
             </div>
 
-            {/* Card 4: Remaining / Pending */}
+            {/* Card 4: Remaining / Pending (Peak) */}
             <div className="p-2 sm:p-3.5 rounded-xl sm:rounded-2xl bg-amber-50/80 border border-amber-200/80 shadow-2xs transition-all hover:border-amber-300 flex flex-col justify-between">
               <span className="text-[8px] sm:text-[10px] font-bold text-amber-700 uppercase tracking-wider flex items-center gap-1">
                 <Clock className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />
                 <span className="truncate">Remaining / Pending</span>
               </span>
               <div className="text-base sm:text-2xl font-black text-amber-900 leading-tight my-0.5 sm:my-1">
-                {devoteeStats.totalRemainingMeals}
+                {devoteeStats.peakRemaining}
               </div>
               <span className="text-[7.5px] sm:text-[10px] text-amber-700 font-medium block truncate leading-tight">
-                {devoteeStats.pendingRate}% pending honoring
+                {devoteeStats.peakPendingRate}% pending ({devoteeStats.totalRemainingMeals} plates)
               </span>
             </div>
 

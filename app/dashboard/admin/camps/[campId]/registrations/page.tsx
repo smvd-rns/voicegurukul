@@ -4163,7 +4163,7 @@ export default function CampRegistrationsAdminPage() {
               </div>
               {verifyingBatch.isIdt && verifyingBatch.deductionSource && (
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-500 font-medium">Project Name (SERP):</span>
+                  <span className="text-slate-500 font-medium">Cost Center (as per SERP):</span>
                   <span className="font-bold text-sky-900">{verifyingBatch.deductionSource}</span>
                 </div>
               )}
