@@ -11,6 +11,7 @@ import { Camp, CampRegistration, CampRefundRequest, CampAuditTransaction, CampAd
 import { buildMealMatrix, sortMealDays, parseMealDayToIso } from '@/lib/camp-cost';
 import { revalidatePath } from 'next/cache';
 import { autoCompleteCampOrderRegistration } from '@/lib/camps/auto-register';
+import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
 
 /**
  * Verify if the caller is an authorized admin (Super Admin / Higher Admin / Event Admin)
@@ -5933,64 +5934,64 @@ export async function getCenterDevoteesForCampRegistrationAction(campId?: string
         return !rArr.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin');
       })
       .map((row) => {
-      let calculatedAge = '';
-      if (row.birth_date) {
-        const bDate = new Date(row.birth_date);
-        if (!isNaN(bDate.getTime())) {
-          const ageDiff = Date.now() - bDate.getTime();
-          const ageDate = new Date(ageDiff);
-          calculatedAge = String(Math.abs(ageDate.getUTCFullYear() - 1970));
+        let calculatedAge = '';
+        if (row.birth_date) {
+          const bDate = new Date(row.birth_date);
+          if (!isNaN(bDate.getTime())) {
+            const ageDiff = Date.now() - bDate.getTime();
+            const ageDate = new Date(ageDiff);
+            calculatedAge = String(Math.abs(ageDate.getUTCFullYear() - 1970));
+          }
         }
-      }
 
-      let mappedGender = 'Male - Bachelor';
-      const hGender = String(row.hierarchy?.gender || '').toLowerCase();
-      const isFemale = hGender.startsWith('f') || hGender === 'female';
-      const isMarried = (row.ashram && row.ashram.toLowerCase().includes('grihastha')) || hGender.includes('married');
-      if (isFemale) {
-        mappedGender = isMarried ? 'Female - Married' : 'Female - Unmarried';
-      } else {
-        mappedGender = isMarried ? 'Male - Married' : 'Male - Bachelor';
-      }
+        let mappedGender = 'Male - Bachelor';
+        const hGender = String(row.hierarchy?.gender || '').toLowerCase();
+        const isFemale = hGender.startsWith('f') || hGender === 'female';
+        const isMarried = (row.ashram && row.ashram.toLowerCase().includes('grihastha')) || hGender.includes('married');
+        if (isFemale) {
+          mappedGender = isMarried ? 'Female - Married' : 'Female - Unmarried';
+        } else {
+          mappedGender = isMarried ? 'Male - Married' : 'Male - Bachelor';
+        }
 
-      const counselor = row.hierarchy?.brahmachariCounselor || row.hierarchy?.grihasthaCounselor || row.hierarchy?.counselor || '';
-      const center = row.current_center || row.center || row.other_center || row.hierarchy?.currentCenter || row.hierarchy?.center || '';
-      const temple = row.current_temple || row.parent_temple || row.hierarchy?.currentTemple || row.hierarchy?.parentTemple || '';
-      const isPending = row.verification_status === 'pending';
+        const counselor = row.hierarchy?.brahmachariCounselor || row.hierarchy?.grihasthaCounselor || row.hierarchy?.counselor || '';
+        const center = row.current_center || row.center || row.other_center || row.hierarchy?.currentCenter || row.hierarchy?.center || '';
+        const temple = row.current_temple || row.parent_temple || row.hierarchy?.currentTemple || row.hierarchy?.parentTemple || '';
+        const isPending = row.verification_status === 'pending';
 
-      const devEmail = (row.email || '').trim().toLowerCase();
-      const devPhone = String(row.phone || '').replace(/[^0-9]/g, '').slice(-10);
-      const registeredTracks = Array.from(new Set([
-        ...(tracksByEmail.get(devEmail) || []),
-        ...(devPhone ? tracksByPhone.get(devPhone) || [] : [])
-      ]));
+        const devEmail = (row.email || '').trim().toLowerCase();
+        const devPhone = String(row.phone || '').replace(/[^0-9]/g, '').slice(-10);
+        const registeredTracks = Array.from(new Set([
+          ...(tracksByEmail.get(devEmail) || []),
+          ...(devPhone ? tracksByPhone.get(devPhone) || [] : [])
+        ]));
 
-      const isRoyal = Boolean(
-        row.royal_member === 'yes' ||
-        row.royal_member === true ||
-        row.hierarchy?.royalMember === 'yes' ||
-        row.hierarchy?.royalMember === true ||
-        row.hierarchy?.royal_member === 'yes' ||
-        row.hierarchy?.royal_member === true
-      );
+        const isRoyal = Boolean(
+          row.royal_member === 'yes' ||
+          row.royal_member === true ||
+          row.hierarchy?.royalMember === 'yes' ||
+          row.hierarchy?.royalMember === true ||
+          row.hierarchy?.royal_member === 'yes' ||
+          row.hierarchy?.royal_member === true
+        );
 
-      return {
-        id: row.id,
-        name: isPending ? `${row.name} (Pending Approval)` : row.name,
-        email: row.email,
-        phone: row.phone || '',
-        gender: mappedGender,
-        age: calculatedAge,
-        counselor,
-        center,
-        temple,
-        rounds: row.rounds !== undefined && row.rounds !== null ? row.rounds : (row.hierarchy?.rounds || ''),
-        role: row.role,
-        royalMember: isRoyal,
-        isPending,
-        registeredTracks,
-      };
-    });
+        return {
+          id: row.id,
+          name: isPending ? `${row.name} (Pending Approval)` : row.name,
+          email: row.email,
+          phone: row.phone || '',
+          gender: mappedGender,
+          age: calculatedAge,
+          counselor,
+          center,
+          temple,
+          rounds: row.rounds !== undefined && row.rounds !== null ? row.rounds : (row.hierarchy?.rounds || ''),
+          role: row.role,
+          royalMember: isRoyal,
+          isPending,
+          registeredTracks,
+        };
+      });
 
     const displayCenterName = directCenterNames.length > 0
       ? directCenterNames.join(', ')
@@ -6196,8 +6197,8 @@ export async function getCampAccommodationCapacityStatusAction(campIdOrSlug: str
   try {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(campIdOrSlug.trim());
     const campSql = isUuid
-      ? 'SELECT id, title, slug, start_date, end_date, accommodation_pricing FROM camps WHERE id = $1'
-      : 'SELECT id, title, slug, start_date, end_date, accommodation_pricing FROM camps WHERE slug = $1';
+      ?'SELECT id, title, slug, start_date, end_date, meal_pricing, accommodation_pricing FROM camps WHERE id = $1'
+      : 'SELECT id, title, slug, start_date, end_date, meal_pricing, accommodation_pricing FROM camps WHERE slug = $1';
 
     const campRes = await query(campSql, [campIdOrSlug.trim()]);
     if (campRes.rows.length === 0) {
@@ -6210,12 +6211,13 @@ export async function getCampAccommodationCapacityStatusAction(campIdOrSlug: str
     const batches: any[] = Array.isArray(accPricing.batch_capacities) ? accPricing.batch_capacities : [];
     const recommendedHotels: any[] = Array.isArray(accPricing.recommended_hotels) ? accPricing.recommended_hotels : [];
 
-    // Fetch active non-Brahmachari registrations with CV Floor accommodation
+    // Fetch active non-Brahmachari, non-waiting-list registrations with CV Floor accommodation
     const regSql = `
       SELECT id, first_meal_date, last_meal_date, participant_type, camp_track
       FROM camp_registrations
       WHERE camp_id = $1
-        AND is_cancelled = false
+        AND COALESCE(is_cancelled, false) = false
+        AND COALESCE(is_waiting_list, false) = false
         AND payment_status NOT IN ('rejected', 'failed')
         AND (LOWER(accommodation) = 'yes' OR LOWER(accommodation) LIKE '%cv%')
         AND (participant_type IS NULL OR LOWER(participant_type) NOT LIKE '%brahmachari%');
@@ -6224,42 +6226,62 @@ export async function getCampAccommodationCapacityStatusAction(campIdOrSlug: str
     const cvBookings = regRes.rows;
     const totalCvCount = cvBookings.length;
 
-    // Helper to test if a registration falls within / overlaps a batch
+    const campDates = buildCampDates(camp);
     const normalizeDateStr = (s: string) => String(s || '').trim().toLowerCase().replace(/\s+/g, '');
 
     const evaluatedBatches = batches.map((b) => {
       const bCap = Number(b.capacity) || 0;
-      const bStartNorm = normalizeDateStr(b.start_date);
-      const bEndNorm = normalizeDateStr(b.end_date);
+      const bStartIdx = matchCampDateToIndex(campDates, b.start_date);
+      const bEndIdx = matchCampDateToIndex(campDates, b.end_date);
 
-      // Count bookings overlapping with this batch
       let matchCount = 0;
-      for (const reg of cvBookings) {
-        const rStart = normalizeDateStr(reg.first_meal_date);
-        const rEnd = normalizeDateStr(reg.last_meal_date);
-        // Overlap test: either dates match batch boundary, or both dates are present
-        if (
-          (bStartNorm && (rStart.includes(bStartNorm) || bStartNorm.includes(rStart))) ||
-          (bEndNorm && (rEnd.includes(bEndNorm) || bEndNorm.includes(rEnd))) ||
-          (!bStartNorm && !bEndNorm)
-        ) {
-          matchCount++;
-        }
-      }
 
-      const isFull = bCap > 0 && matchCount >= bCap;
+          if (bStartIdx >= 0 && bEndIdx >= 0 && campDates.length > 0) {
+            // Peak Single-Night CV Floor occupancy within [bStartIdx..bEndIdx]
+            for (let dayIdx = bStartIdx; dayIdx <= bEndIdx; dayIdx++) {
+              let onDay = 0;
+              for (const reg of cvBookings) {
+                const rStart = matchCampDateToIndex(campDates, reg.first_meal_date);
+                const rEnd = matchCampDateToIndex(campDates, reg.last_meal_date);
+                const vStart = rStart >= 0 ? rStart : 0;
+                const vEnd = rEnd >= 0 ? rEnd : campDates.length - 1;
+                if (dayIdx >= vStart && dayIdx <= vEnd) {
+                  onDay++;
+                }
+              }
+              if (onDay > matchCount) {
+                matchCount = onDay;
+              }
+            }
+          } else {
+            const bStartNorm = normalizeDateStr(b.start_date);
+            const bEndNorm = normalizeDateStr(b.end_date);
+            for (const reg of cvBookings) {
+              const rStart = normalizeDateStr(reg.first_meal_date);
+              const rEnd = normalizeDateStr(reg.last_meal_date);
+              if (
+                (bStartNorm && (rStart.includes(bStartNorm) || bStartNorm.includes(rStart))) ||
+                (bEndNorm && (rEnd.includes(bEndNorm) || bEndNorm.includes(rEnd))) ||
+                (!bStartNorm && !bEndNorm)
+              ) {
+                matchCount++;
+              }
+            }
+          }
 
-      return {
-        id: b.id || `${b.start_date}_${b.end_date}`,
-        name: b.name || 'Camp Batch',
-        start_date: b.start_date,
-        end_date: b.end_date,
-        capacity: bCap,
-        bookedCount: includeAdminCounts ? matchCount : undefined,
-        remaining: includeAdminCounts ? Math.max(0, bCap - matchCount) : undefined,
-        isFull: isFull,
-      };
-    });
+          const isFull = bCap > 0 && matchCount >= bCap;
+
+          return {
+            id: b.id || `${b.start_date}_${b.end_date}`,
+            name: b.name || 'Camp Batch',
+            start_date: b.start_date,
+            end_date: b.end_date,
+            capacity: bCap,
+            bookedCount: includeAdminCounts ? matchCount : undefined,
+            remaining: includeAdminCounts ? Math.max(0, bCap - matchCount) : undefined,
+            isFull: isFull,
+          };
+        });
 
     const isGlobalFull = globalCap > 0 && totalCvCount >= globalCap;
 

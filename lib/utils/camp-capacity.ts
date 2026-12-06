@@ -4,6 +4,74 @@
  * so capacity limits cannot be exceeded by concurrent or bulk bookings.
  */
 
+export interface CampDateSlot {
+  date: string;
+  full_date?: string;
+  label: string;
+  index: number;
+}
+
+export function buildCampDates(camp: any): CampDateSlot[] {
+  const campDates: CampDateSlot[] = [];
+  if (Array.isArray(camp?.meal_pricing) && camp.meal_pricing.length > 0) {
+    camp.meal_pricing.forEach((m: any, idx: number) => {
+      campDates.push({
+        date: String(m.date || ''),
+        full_date: m.full_date,
+        label: m.label || `${m.date || ''}`,
+        index: idx,
+      });
+    });
+  } else if (camp?.start_date && camp?.end_date) {
+    const cur = new Date(camp.start_date);
+    const stop = new Date(camp.end_date);
+    let idx = 0;
+    while (cur <= stop) {
+      const y = cur.getFullYear();
+      const m = String(cur.getMonth() + 1).padStart(2, '0');
+      const d = String(cur.getDate()).padStart(2, '0');
+      campDates.push({
+        date: String(cur.getDate()),
+        full_date: `${y}-${m}-${d}`,
+        label: cur.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+        index: idx++,
+      });
+      cur.setDate(cur.getDate() + 1);
+    }
+  }
+  return campDates;
+}
+
+export function matchCampDateToIndex(campDates: CampDateSlot[], target?: string | null): number {
+  if (!target || campDates.length === 0) return -1;
+  const t = String(target).trim().toLowerCase();
+  if (!t) return -1;
+  for (let i = 0; i < campDates.length; i++) {
+    const cd = campDates[i];
+    const dStr = String(cd.date).trim().toLowerCase();
+    const lStr = String(cd.label).trim().toLowerCase();
+    const fStr = String(cd.full_date || '').trim().toLowerCase();
+    if (dStr === t || lStr === t || fStr === t) return i;
+    const cleanT = t.replace(/[\s\-_]/g, '');
+    if (dStr.replace(/[\s\-_]/g, '') === cleanT || lStr.replace(/[\s\-_]/g, '') === cleanT) return i;
+    const tNum = t.match(/^\d+/)?.[0];
+    if (tNum) {
+      if (fStr.endsWith(`-${tNum.padStart(2, '0')}`)) return i;
+      const dNum = dStr.match(/^\d+/)?.[0];
+      const lNum = lStr.match(/^\d+/)?.[0];
+      if (dNum === tNum || lNum === tNum) {
+        const tMonth = t.replace(/^\d+[\s\-_]*/, '').slice(0, 3);
+        if (tMonth) {
+          if ((dStr + ' ' + lStr).toLowerCase().includes(tMonth)) return i;
+        } else {
+          return i;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
 export async function verifyCampAccommodationCapacity(
   dbQuery: (sql: string, params: any[]) => Promise<any>,
   camp: any,
