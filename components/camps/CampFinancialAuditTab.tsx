@@ -145,6 +145,12 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
   const calculatedReconcileCost = useMemo(() => {
     if (!reconcileModalOpen) return null;
     try {
+      const txnDate = selectedTxn?.created_at ? new Date(selectedTxn.created_at) : new Date();
+      const isLateForTxn = Boolean(
+        Number(camp?.late_fee) > 0 &&
+        camp?.late_fee_start_date &&
+        txnDate >= new Date(camp.late_fee_start_date)
+      );
       return calculateDynamicCampCost(camp, {
         firstMealDate: reconcileForm.firstMealDate,
         firstMealType: reconcileForm.firstMealType,
@@ -153,7 +159,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
         accommodation: reconcileForm.accommodation,
         participantType: reconcileForm.participantType || 'Camp Participant',
         campTrack: reconcileForm.campTrack
-      });
+      }, isLateForTxn);
     } catch (err) {
       console.warn('Reconcile cost calculation warning:', err);
       return null;
@@ -161,6 +167,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
   }, [
     reconcileModalOpen,
     camp,
+    selectedTxn?.created_at,
     reconcileForm.firstMealDate,
     reconcileForm.firstMealType,
     reconcileForm.lastMealDate,
@@ -1183,6 +1190,11 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                         <span className="px-2 py-0.5 bg-slate-50 border border-slate-200 rounded-md font-semibold">
                           Meals ({calculatedReconcileCost.mealCount}): <strong>₹{calculatedReconcileCost.mealCost}</strong>
                         </span>
+                        {calculatedReconcileCost.lateFee > 0 && (
+                          <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-md font-semibold">
+                            Late Fee: <strong>₹{calculatedReconcileCost.lateFee}</strong>
+                          </span>
+                        )}
                         <span className="px-2 py-0.5 bg-slate-50 border border-slate-200 rounded-md font-semibold">
                           Stay ({calculatedReconcileCost.daysOfStay}d): <strong>₹{calculatedReconcileCost.accCost}</strong>
                         </span>

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Upload, FileSpreadsheet, AlertCircle, CheckCircle, Plus, Trash2, Edit2, X, Search, MapPin, Building2, Users } from 'lucide-react';
 import { getCentersByLocationFromLocal, addCenterToLocal, deleteCenterFromLocal, CenterData } from '@/lib/data/local-centers';
 import { supabase } from '@/lib/supabase/config';
+import { fetchJsonWithRetry } from '@/lib/utils/fetch-retry';
 import { toast } from 'react-hot-toast';
 import { getRoleHierarchyNumber } from '@/lib/utils/roles';
 import SearchableSelect from '@/components/ui/SearchableSelect';
@@ -107,13 +108,7 @@ export default function CentersPage() {
   const loadUsers = async () => {
     setLoadingUsers(true);
     try {
-      const response = await fetch('/api/centers/eligible-roles');
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch users');
-      }
-
-      const data = await response.json();
+      const data = await fetchJsonWithRetry('/api/centers/eligible-roles');
       setUsers(data || []);
     } catch (error) {
       console.error('Error loading users:', error);
@@ -126,6 +121,21 @@ export default function CentersPage() {
   const loadCenters = async () => {
     setLoading(true);
     try {
+      const cacheKey = 'admin_centers_cache_v1';
+      if (typeof window !== 'undefined') {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          try {
+            const parsed = JSON.parse(cached);
+            if (Date.now() - parsed.timestamp < 120000 && Array.isArray(parsed.centers) && parsed.centers.length > 0) {
+              setCenters(parsed.centers);
+              setLoading(false);
+              return;
+            }
+          } catch {}
+        }
+      }
+
       if (!supabase) return;
 
       const { data, error } = await supabase
@@ -144,6 +154,9 @@ export default function CentersPage() {
       }));
 
       setCenters(formattedCenters);
+      try {
+        sessionStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), centers: formattedCenters }));
+      } catch {}
     } catch (error) {
       console.error('Error loading centers:', error);
       toast.error('Failed to load centers');
@@ -589,15 +602,15 @@ export default function CentersPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 sm:space-y-8 px-3 sm:px-6 lg:px-8 py-6 sm:py-8 bg-gray-50/50 min-h-screen">
+    <div className="max-w-7xl mx-auto space-y-3.5 sm:space-y-7 px-2.5 sm:px-6 lg:px-8 py-3 sm:py-8 bg-gray-50/50 min-h-screen">
       {/* Header Section */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-orange-600 to-red-600 p-8 shadow-lg">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="text-white">
-            <h1 className="text-3xl font-extrabold tracking-tight">Centers Management</h1>
-            <p className="mt-2 text-orange-100 text-lg">Manage and monitor ISKCON centers across India</p>
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-orange-600 to-red-600 p-4 sm:p-8 shadow-lg">
+        <div className="relative z-10 flex flex-row items-center justify-between gap-3 sm:gap-6">
+          <div className="text-white min-w-0">
+            <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight truncate">Centers Management</h1>
+            <p className="mt-0.5 sm:mt-2 text-orange-100 text-xs sm:text-lg truncate">Manage ISKCON centers across India</p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex gap-2 shrink-0">
             <button
               onClick={() => {
                 setNewCenter({
@@ -612,9 +625,9 @@ export default function CentersPage() {
                 setIsEditing(false);
                 setShowAddModal(true);
               }}
-              className="px-6 py-3 bg-white text-orange-600 rounded-xl hover:bg-orange-50 transition-all font-semibold flex items-center shadow-md hover:shadow-xl transform hover:-translate-y-0.5"
+              className="px-3.5 py-2 sm:px-6 sm:py-3 bg-white text-orange-600 rounded-xl hover:bg-orange-50 transition-all font-bold text-xs sm:text-base flex items-center shadow-md hover:shadow-xl"
             >
-              <Plus className="h-5 w-5 mr-2" />
+              <Plus className="h-4 w-4 sm:h-5 sm:w-5 mr-1 sm:mr-2" />
               Add Center
             </button>
           </div>
@@ -624,35 +637,35 @@ export default function CentersPage() {
         <div className="absolute bottom-0 left-0 -ml-20 -mb-20 w-64 h-64 rounded-full bg-orange-400/20 blur-3xl"></div>
       </div>
 
-      {/* Statistics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex items-center hover:shadow-md transition-shadow">
-          <div className="h-14 w-14 bg-blue-50 rounded-2xl flex items-center justify-center mr-5 shadow-sm">
-            <Building2 className="h-7 w-7 text-blue-600" />
+      {/* Statistics Cards (Compact 3-col on mobile) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-5">
+        <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-gray-100 p-2.5 sm:p-6 flex flex-col sm:flex-row items-center text-center sm:text-left hover:shadow-md transition-shadow">
+          <div className="h-9 w-9 sm:h-14 sm:w-14 bg-blue-50 rounded-xl sm:rounded-2xl flex items-center justify-center mb-1.5 sm:mb-0 sm:mr-5 shadow-2xs shrink-0">
+            <Building2 className="h-4 w-4 sm:h-7 sm:w-7 text-blue-600" />
           </div>
-          <div>
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide">Total Centers</p>
-            <p className="text-3xl font-bold text-gray-900 mt-1">{totalCenters}</p>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex items-center hover:shadow-md transition-shadow">
-          <div className="h-14 w-14 bg-green-50 rounded-2xl flex items-center justify-center mr-5 shadow-sm">
-            <MapPin className="h-7 w-7 text-green-600" />
-          </div>
-          <div>
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide">Cities Covered</p>
-            <p className="text-3xl font-bold text-gray-900 mt-1">{totalCities}</p>
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-sm font-semibold text-gray-500 uppercase tracking-wide truncate">Centers</p>
+            <p className="text-lg sm:text-3xl font-bold text-gray-900 leading-tight">{totalCenters}</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex items-center hover:shadow-md transition-shadow">
-          <div className="h-14 w-14 bg-purple-50 rounded-2xl flex items-center justify-center mr-5 shadow-sm">
-            <Users className="h-7 w-7 text-purple-600" />
+        <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-gray-100 p-2.5 sm:p-6 flex flex-col sm:flex-row items-center text-center sm:text-left hover:shadow-md transition-shadow">
+          <div className="h-9 w-9 sm:h-14 sm:w-14 bg-green-50 rounded-xl sm:rounded-2xl flex items-center justify-center mb-1.5 sm:mb-0 sm:mr-5 shadow-2xs shrink-0">
+            <MapPin className="h-4 w-4 sm:h-7 sm:w-7 text-green-600" />
           </div>
-          <div>
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide">States Covered</p>
-            <p className="text-3xl font-bold text-gray-900 mt-1">{totalStates}</p>
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-sm font-semibold text-gray-500 uppercase tracking-wide truncate">Cities</p>
+            <p className="text-lg sm:text-3xl font-bold text-gray-900 leading-tight">{totalCities}</p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl sm:rounded-2xl shadow-sm border border-gray-100 p-2.5 sm:p-6 flex flex-col sm:flex-row items-center text-center sm:text-left hover:shadow-md transition-shadow">
+          <div className="h-9 w-9 sm:h-14 sm:w-14 bg-purple-50 rounded-xl sm:rounded-2xl flex items-center justify-center mb-1.5 sm:mb-0 sm:mr-5 shadow-2xs shrink-0">
+            <Users className="h-4 w-4 sm:h-7 sm:w-7 text-purple-600" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-sm font-semibold text-gray-500 uppercase tracking-wide truncate">States</p>
+            <p className="text-lg sm:text-3xl font-bold text-gray-900 leading-tight">{totalStates}</p>
           </div>
         </div>
       </div>
@@ -665,8 +678,8 @@ export default function CentersPage() {
       )}
 
       {/* Search and Filter */}
-      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-4">
-        <div className="flex flex-col lg:flex-row gap-4">
+      <div className="bg-white p-3 sm:p-6 rounded-xl shadow-sm border border-gray-100 space-y-2.5 sm:space-y-4">
+        <div className="flex flex-col lg:flex-row gap-3 sm:gap-4">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
             <input
@@ -674,7 +687,7 @@ export default function CentersPage() {
               placeholder="Search centers by name, city, state, or temple..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent text-gray-900 placeholder-gray-400 bg-gray-50/50 hover:bg-white transition-colors"
+              className="w-full pl-10 pr-4 py-2.5 sm:py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent text-sm sm:text-base text-gray-900 placeholder-gray-400 bg-gray-50/50 hover:bg-white transition-colors"
             />
           </div>
           <div className="flex items-center gap-3">
@@ -682,7 +695,7 @@ export default function CentersPage() {
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as any)}
-              className="px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 text-sm bg-gray-50/50 text-gray-700 hover:bg-white cursor-pointer transition-colors"
+              className="w-full sm:w-auto px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 text-sm bg-gray-50/50 text-gray-700 hover:bg-white cursor-pointer transition-colors"
             >
               <option value="name-asc">Name (A-Z)</option>
               <option value="name-desc">Name (Z-A)</option>
@@ -941,34 +954,34 @@ export default function CentersPage() {
 
       {/* Add Center Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black bg-opacity-60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-2xl w-[90%] sm:w-[80%] md:w-full md:max-w-2xl transform transition-all scale-100 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto border border-gray-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black bg-opacity-60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl transform transition-all scale-100 animate-in zoom-in-95 duration-200 max-h-[92vh] overflow-y-auto border border-gray-100">
 
             {/* Colorful Header */}
-            <div className="bg-gradient-to-r from-orange-500 to-red-600 p-6 flex items-center justify-between sticky top-0 z-10">
+            <div className="bg-gradient-to-r from-orange-500 to-red-600 px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between sticky top-0 z-10">
               <div>
-                <h2 className="text-xl font-bold text-white">{isEditing ? 'Edit Center' : 'Add New Center'}</h2>
-                <p className="text-orange-100 text-sm mt-1">{isEditing ? 'Update the details for this center.' : 'Enter the details for the new ISKCON center.'}</p>
+                <h2 className="text-base sm:text-xl font-bold text-white">{isEditing ? 'Edit Center' : 'Add New Center'}</h2>
+                <p className="text-orange-100 text-xs sm:text-sm mt-0.5">{isEditing ? 'Update the details for this center.' : 'Enter the details for the new ISKCON center.'}</p>
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
                 className="text-white/80 hover:text-white transition-colors p-1.5 rounded-full hover:bg-white/10"
               >
-                <X className="h-6 w-6" />
+                <X className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
             </div>
 
-            <div className="p-6">
-              <form onSubmit={handleAddCenter} className="space-y-6">
+            <div className="p-3.5 sm:p-5">
+              <form onSubmit={handleAddCenter} className="space-y-3.5 sm:space-y-4">
 
                 {/* Section: Basic Info */}
-                <div className="bg-gray-50/50 p-4 rounded-xl border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
+                <div className="bg-gray-50/50 p-3 sm:p-4 rounded-xl border border-gray-100">
+                  <h3 className="text-xs sm:text-sm font-semibold text-gray-900 mb-2.5 flex items-center gap-2">
                     <Building2 className="h-4 w-4 text-orange-500" /> Center Details
                   </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3.5">
                     <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">
+                      <label className="block text-[11px] font-semibold text-gray-700 mb-1 uppercase tracking-wider">
                         Center Name <span className="text-red-500">*</span>
                       </label>
                       <input
@@ -977,7 +990,7 @@ export default function CentersPage() {
                         onChange={(e) => setNewCenter({ ...newCenter, name: e.target.value })}
                         required
                         placeholder="e.g. Bhaktivedanta Youth Post"
-                        className="w-full px-4 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-gray-900 bg-white placeholder-gray-400 text-sm transition-all"
+                        className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-gray-900 bg-white placeholder-gray-400 text-sm transition-all"
                       />
                     </div>
 
@@ -1001,11 +1014,11 @@ export default function CentersPage() {
                 </div>
 
                 {/* Section: Management Team */}
-                <div className="bg-orange-50/30 p-4 rounded-xl border border-orange-100/50">
-                  <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
+                <div className="bg-orange-50/30 p-3 sm:p-4 rounded-xl border border-orange-100/50">
+                  <h3 className="text-xs sm:text-sm font-semibold text-gray-900 mb-2.5 flex items-center gap-2">
                     <Users className="h-4 w-4 text-orange-500" /> Management Team
                   </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3.5">
                     {/* Project Manager - Mandatory */}
                     <div className="md:col-span-2">
                       <label className="block text-xs font-semibold text-gray-700 mb-1.5 uppercase tracking-wider">

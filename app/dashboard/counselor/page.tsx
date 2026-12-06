@@ -22,6 +22,7 @@ import {
 import { getRoleDisplayName, getHighestRole } from '@/lib/utils/roles';
 import { toast } from 'react-hot-toast';
 import { supabase } from '@/lib/supabase/config';
+import { fetchJsonWithRetry } from '@/lib/utils/fetch-retry';
 import UserDetailModal from '@/components/dashboard/UserDetailModal';
 
 interface ProfileRequest {
@@ -195,11 +196,10 @@ export default function CounselorPage() {
       const session = await supabase?.auth.getSession();
       const token = session?.data.session?.access_token;
 
-      const res = await fetch(`/api/counselor/dashboard?from=${activeRange.from}&to=${activeRange.to}&_t=${Date.now()}`, {
+      const json = await fetchJsonWithRetry(`/api/counselor/dashboard?from=${activeRange.from}&to=${activeRange.to}&_t=${Date.now()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
 
-      const json = await res.json();
       if (!json.success) {
         throw new Error(json.error || 'Failed to load counselor dashboard');
       }

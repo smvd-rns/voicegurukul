@@ -5,6 +5,7 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { supabase } from '@/lib/supabase/config';
+import { fetchJsonWithRetry } from '@/lib/utils/fetch-retry';
 import { updateUser, getUsersByHierarchy } from '@/lib/supabase/users';
 import { transformUserProfile } from '@/lib/supabase/user-transform';
 import { getTemplesFromSupabase } from '@/lib/supabase/temples';
@@ -141,12 +142,16 @@ export default function UsersPage() {
       const session = await supabase?.auth.getSession();
       const token = session?.data.session?.access_token;
 
-      const res = await fetch(`/api/admin/users?_t=${Date.now()}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
+      let json: any = null;
+      try {
+        json = await fetchJsonWithRetry(`/api/admin/users?_t=${Date.now()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+      } catch (apiErr) {
+        console.warn('Admin users API failed after retries, falling back to legacy loader:', apiErr);
+      }
 
-      const json = await res.json();
-      if (json.success && Array.isArray(json.users)) {
+      if (json?.success && Array.isArray(json.users)) {
         const transformedUsers = json.users.map((u: any) => transformUserProfile(u));
         setUsers(transformedUsers);
         setTemplesList(json.temples || []);
@@ -163,8 +168,8 @@ export default function UsersPage() {
           }));
         } catch (e) {}
       } else {
-        // Fallback to legacy loader if API error
-        console.warn('Falling back to legacy user loader:', json.error);
+        // Fallback to legacy loader if API error or slow timeout
+        console.warn('Falling back to legacy user loader:', json?.error);
         const [fetchedUsers, temples, centers, counselors] = await Promise.all([
           getUsersByHierarchy({}),
           getTemplesFromSupabase(),
