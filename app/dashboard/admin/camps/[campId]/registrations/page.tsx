@@ -398,9 +398,9 @@ export default function CampRegistrationsAdminPage() {
         setActiveView('registrations');
       }
 
-      // 3. Fetch Registrations (if super admin, attendance, payment approvals, or refunds permission)
+      // 3. Fetch ALL Registrations (client-side filters in each tab remain independent)
       if (canAttendance || canPaymentApprovals || canRefunds) {
-        const res = await getCampRegistrationsAction(campId, searchTerm);
+        const res = await getCampRegistrationsAction(campId);
         if (res.success && res.registrations) {
           setRegistrations(res.registrations);
         } else if (res.error) {
@@ -520,7 +520,7 @@ export default function CampRegistrationsAdminPage() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    loadData();
+    setCurrentPage(1);
   };
 
   // Financial calculation helper for any attendee registration
@@ -839,7 +839,17 @@ export default function CampRegistrationsAdminPage() {
   const rejectedRefunds = refundRequests.filter(r => r.status === 'rejected');
   const rejectedRefundsCount = rejectedRefunds.length;
 
-  const waitingListCount = registrations.filter((r) => r.is_waiting_list && !r.waiting_list_approved_at).length;
+  const waitingListCount = registrations.filter((r) => {
+    const pStatus = String(r.payment_status || '').toLowerCase();
+    const isCancelled = Boolean(
+      r.is_cancelled ||
+      pStatus === 'refunded' ||
+      pStatus === 'cancelled' ||
+      pStatus === 'rejected' ||
+      pStatus === 'failed'
+    );
+    return !isCancelled && r.is_waiting_list && !r.waiting_list_approved_at;
+  }).length;
   const processingCount = filteredRegistrations.filter((r) => r.payment_status === 'processing').length;
   const ittCount = filteredRegistrations.filter((r) => r.payment_method === 'INTER_TEMPLE_TRANSFER' || r.payment_method === 'ITT').length;
   const couponFreeCount = approvedRegistrations.filter((r) => r.payment_method === 'COUPON').length;

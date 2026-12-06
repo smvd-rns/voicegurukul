@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRefundRequest } from '@/types';
-import { calculateDynamicCampCost, CalculatedCostResult } from '@/lib/camp-cost';
+import { calculateDynamicCampCost, CalculatedCostResult, formatParticipantDateRange } from '@/lib/camp-cost';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
 import { toast } from 'react-hot-toast';
@@ -3972,7 +3972,15 @@ return (
                         <div className="mt-1 sm:mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] sm:text-xs text-gray-600">
                           <span className="flex items-center gap-1 font-medium">
                             <Calendar className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${theme.iconAccent} shrink-0`} />
-                            <span>{reg.camp_start_date ? new Date(reg.camp_start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'Dates TBA'}</span>
+                            <span>
+                              {formatParticipantDateRange(
+                                reg.first_meal_date,
+                                reg.last_meal_date,
+                                reg.camp_start_date,
+                                reg.camp_end_date,
+                                (reg as any).camp_meal_pricing
+                              ) || (reg.camp_start_date ? new Date(reg.camp_start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'Dates TBA')}
+                            </span>
                           </span>
                           <span className="flex items-center gap-1 font-medium">
                             <MapPin className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${theme.iconAccent} shrink-0`} />

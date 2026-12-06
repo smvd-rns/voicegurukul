@@ -57,6 +57,7 @@ export default function CampAccommodationTab({
   const [templeFilter, setTempleFilter] = useState<string>('all');
   const [centerFilter, setCenterFilter] = useState<string>('all');
   const [waitingListOnly, setWaitingListOnly] = useState<boolean>(false);
+  const [cvPendingOnly, setCvPendingOnly] = useState<boolean>(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [selectedWaitingIds, setSelectedWaitingIds] = useState<string[]>([]);
   const [bulkApproving, setBulkApproving] = useState<{ current: number; total: number } | null>(null);
@@ -278,12 +279,12 @@ export default function CampAccommodationTab({
     });
   }, [campDates, activeBookings, cvFloorCapacity]);
 
-  // 6. Outside Hotels Grouping Summary
+  // 6. Outside Hotels Grouping Summary (grouped by VOICE / Center name)
   const hotelsSummary = useMemo(() => {
     const map = new Map<string, { hotelName: string; count: number; devotees: any[] }>();
     for (const reg of activeBookings) {
       if (reg.stayCategory === 'outside_hotel') {
-        const rawName = (reg.hotel_name || 'Unspecified Hotel / Lodge').trim();
+        const rawName = (reg.voice_name || reg.current_center || 'General').trim() || 'General';
         const key = rawName.toLowerCase();
         if (!map.has(key)) {
           map.set(key, { hotelName: rawName, count: 0, devotees: [] });
@@ -438,13 +439,13 @@ export default function CampAccommodationTab({
       list = list.filter((r) => r.stayCategory === stayCategoryFilter);
     }
 
-    // Specific hotel filter
+    // Specific outside-stay VOICE/Center filter
     if (hotelFilter !== 'all') {
       const hLower = hotelFilter.toLowerCase().trim();
       list = list.filter((r) => {
         if (r.stayCategory !== 'outside_hotel') return false;
-        const rHotel = (r.hotel_name || 'Unspecified Hotel / Lodge').toLowerCase().trim();
-        return rHotel === hLower;
+        const rCenter = (r.voice_name || r.current_center || 'General').toLowerCase().trim();
+        return rCenter === hLower;
       });
     }
 
@@ -453,8 +454,13 @@ export default function CampAccommodationTab({
       list = list.filter((r) => r.is_waiting_list && !r.waiting_list_approved_at);
     }
 
+    // CV Floor Pending Payment filter
+    if (cvPendingOnly) {
+      list = list.filter((r) => r.stayCategory === 'cv_floor' && (r.payment_status === 'processing' || r.payment_status === 'pending'));
+    }
+
     return list;
-  }, [activeBookings, templeFilter, centerFilter, searchQuery, selectedDate, stayCategoryFilter, hotelFilter, waitingListOnly, campDates]);
+  }, [activeBookings, templeFilter, centerFilter, searchQuery, selectedDate, stayCategoryFilter, hotelFilter, waitingListOnly, cvPendingOnly, campDates]);
 
   const centerGroupedRoster = useMemo(() => {
     const map = new Map<string, {
@@ -713,10 +719,26 @@ export default function CampAccommodationTab({
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
                     {metrics.cvConfirmedCount} Confirmed
                   </span>
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !cvPendingOnly;
+                      setCvPendingOnly(next);
+                      if (next) {
+                        setRosterViewMode('individual');
+                        setCurrentPage(1);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition ${
+                      cvPendingOnly
+                        ? 'bg-amber-600 text-white border-amber-700 font-bold'
+                        : 'bg-amber-50 text-amber-700 border-amber-100 hover:bg-amber-100'
+                    }`}
+                    title="Click to filter these pending CV Floor devotees"
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${cvPendingOnly ? 'bg-white' : 'bg-amber-500'}`} />
                     {metrics.cvPendingCount} Pending
-                  </span>
+                  </button>
                   {cvFloorCapacity > 0 && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
                       {metrics.remainingCvSpots} Free
@@ -988,7 +1010,7 @@ export default function CampAccommodationTab({
                 <div className="flex items-center gap-2">
                   <Hotel className="w-4 h-4 text-indigo-600" />
                   <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                    Outside Accommodations Breakdown ({hotelsSummary.length} Hotels Booked by Devotees)
+                    Outside Accommodations Breakdown ({hotelsSummary.length} VOICEs / Centers)
                   </h4>
                 </div>
                 {hotelFilter !== 'all' && (
@@ -1172,197 +1194,197 @@ export default function CampAccommodationTab({
             {rosterViewMode === 'center' ? (
               <div className="space-y-2.5">
                 {centerGroupedRoster.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                No centers match the selected accommodation filters.
-              </div>
-            ) : (
-              centerGroupedRoster.map((grp) => {
-                const isExpanded = Boolean(expandedCenters[grp.center]);
-                return (
-                  <div key={grp.center} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
-                    <div className="p-2.5 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                          <span className="font-black text-xs sm:text-sm text-slate-900">{grp.center}</span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
-                            {grp.temple}
-                          </span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
-                            {grp.devotees.length} Devotees
-                          </span>
-                          {grp.waitingIds.length > 0 && (
-                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
-                              {grp.waitingIds.length} Waiting
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[10.5px] sm:text-[11px] text-slate-500 mt-1">
-                          CV Floor: {grp.cvCount} &bull; Outside Hotel: {grp.outsideCount} &bull; Ashram: {grp.ashramCount}
-                        </p>
-                      </div>
+                  <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    No centers match the selected accommodation filters.
+                  </div>
+                ) : (
+                  centerGroupedRoster.map((grp) => {
+                    const isExpanded = Boolean(expandedCenters[grp.center]);
+                    return (
+                      <div key={grp.center} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                        <div className="p-2.5 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                              <span className="font-black text-xs sm:text-sm text-slate-900">{grp.center}</span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
+                                {grp.temple}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
+                                {grp.devotees.length} Devotees
+                              </span>
+                              {grp.waitingIds.length > 0 && (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                                  {grp.waitingIds.length} Waiting
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10.5px] sm:text-[11px] text-slate-500 mt-1">
+                              CV Floor: {grp.cvCount} &bull; Outside Hotel: {grp.outsideCount} &bull; Ashram: {grp.ashramCount}
+                            </p>
+                          </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {grp.waitingIds.length > 0 && onApproveWaitingList && (
-                          <>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {grp.waitingIds.length > 0 && onApproveWaitingList && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(bulkApproving)}
+                                  onClick={async () => {
+                                    if (onBulkApproveWaitingList) {
+                                      setBulkApproving({ current: 1, total: grp.waitingIds.length });
+                                      try { await onBulkApproveWaitingList(grp.waitingIds); } finally { setBulkApproving(null); }
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  Approve ({grp.waitingIds.length})
+                                </button>
+                                {onBulkCorrectionWaitingList && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReasonText('');
+                                      setReasonModal({ type: 'correction', regIds: grp.waitingIds, label: `${grp.center} (${grp.waitingIds.length})` });
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Correction
+                                  </button>
+                                )}
+                                {onBulkRejectWaitingList && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReasonText('');
+                                      setReasonModal({ type: 'reject', regIds: grp.waitingIds, label: `${grp.center} (${grp.waitingIds.length})` });
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                )}
+                              </>
+                            )}
                             <button
                               type="button"
-                              disabled={Boolean(bulkApproving)}
-                              onClick={async () => {
-                                if (onBulkApproveWaitingList) {
-                                  setBulkApproving({ current: 1, total: grp.waitingIds.length });
-                                  try { await onBulkApproveWaitingList(grp.waitingIds); } finally { setBulkApproving(null); }
-                                }
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              onClick={() => setExpandedCenters((prev) => ({ ...prev, [grp.center]: !isExpanded }))}
+                              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer"
                             >
-                              Approve ({grp.waitingIds.length})
+                              {isExpanded ? 'Hide Devotees' : 'View Devotees'}
                             </button>
-                            {onBulkCorrectionWaitingList && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setReasonText('');
-                                  setReasonModal({ type: 'correction', regIds: grp.waitingIds, label: `${grp.center} (${grp.waitingIds.length})` });
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                Correction
-                              </button>
-                            )}
-                            {onBulkRejectWaitingList && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setReasonText('');
-                                  setReasonModal({ type: 'reject', regIds: grp.waitingIds, label: `${grp.center} (${grp.waitingIds.length})` });
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                Reject
-                              </button>
-                            )}
-                          </>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="divide-y divide-slate-100 px-3">
+                            {grp.devotees.map((r) => {
+                              const isW = Boolean(r.is_waiting_list && !r.waiting_list_approved_at);
+                              return (
+                                <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-bold text-slate-900 truncate">{r.participant_name}</p>
+                                    <p className="text-[10.5px] text-slate-500 truncate">
+                                      {r.whatsapp} &bull; {r.stayCategory.replace('_', ' ')} {r.hotel_name ? `(${r.hotel_name})` : ''}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {r.hotel_receipt_url && (
+                                      <button type="button" onClick={() => setReceiptModalReg(r)} className="text-[11px] font-bold text-indigo-700 underline cursor-pointer">
+                                        Receipt
+                                      </button>
+                                    )}
+                                    {isW && r.id && onApproveWaitingList && (
+                                      <>
+                                        <button type="button" onClick={() => handleApproveWaitingList(r.id!)} className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold cursor-pointer">
+                                          Approve
+                                        </button>
+                                        {onBulkCorrectionWaitingList && (
+                                          <button type="button" onClick={() => { setReasonText(''); setReasonModal({ type: 'correction', regIds: [r.id!], label: r.participant_name || 'devotee' }); }} className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold cursor-pointer">
+                                            Correction
+                                          </button>
+                                        )}
+                                        {onBulkRejectWaitingList && (
+                                          <button type="button" onClick={() => { setReasonText(''); setReasonModal({ type: 'reject', regIds: [r.id!], label: r.participant_name || 'devotee' }); }} className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold cursor-pointer">
+                                            Reject
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                    {onViewPass && r.id && (
+                                      <button type="button" onClick={() => onViewPass(r.id!)} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold cursor-pointer">
+                                        Pass
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Bulk Approve / Correction / Reject Bar (when waiting-list rows are selected) */}
+                {selectedWaitingIds.length > 0 && onApproveWaitingList && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                    <span className="font-bold text-emerald-900">
+                      {selectedWaitingIds.length} waiting-list devotee{selectedWaitingIds.length === 1 ? '' : 's'} selected
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(bulkApproving)}
+                        onClick={() => setSelectedWaitingIds([])}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      >
+                        Clear
+                      </button>
+                      {onBulkCorrectionWaitingList && (
                         <button
                           type="button"
-                          onClick={() => setExpandedCenters((prev) => ({ ...prev, [grp.center]: !isExpanded }))}
-                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer"
+                          disabled={Boolean(bulkApproving)}
+                          onClick={() => {
+                            setReasonText('');
+                            setReasonModal({ type: 'correction', regIds: selectedWaitingIds, label: `${selectedWaitingIds.length} selected devotees` });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-extrabold cursor-pointer disabled:opacity-60"
                         >
-                          {isExpanded ? 'Hide Devotees' : 'View Devotees'}
+                          Correction ({selectedWaitingIds.length})
                         </button>
-                      </div>
+                      )}
+                      {onBulkRejectWaitingList && (
+                        <button
+                          type="button"
+                          disabled={Boolean(bulkApproving)}
+                          onClick={() => {
+                            setReasonText('');
+                            setReasonModal({ type: 'reject', regIds: selectedWaitingIds, label: `${selectedWaitingIds.length} selected devotees` });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 font-extrabold cursor-pointer disabled:opacity-60"
+                        >
+                          Reject ({selectedWaitingIds.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={Boolean(bulkApproving)}
+                        onClick={handleBulkApproveWaitingList}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-60"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          {bulkApproving
+                            ? `Approving ${bulkApproving.current} / ${bulkApproving.total}...`
+                            : `Approve Selected (${selectedWaitingIds.length})`}
+                        </span>
+                      </button>
                     </div>
-
-                    {isExpanded && (
-              <div className="divide-y divide-slate-100 px-3">
-                {grp.devotees.map((r) => {
-                  const isW = Boolean(r.is_waiting_list && !r.waiting_list_approved_at);
-                  return (
-                    <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-slate-900 truncate">{r.participant_name}</p>
-                        <p className="text-[10.5px] text-slate-500 truncate">
-                          {r.whatsapp} &bull; {r.stayCategory.replace('_', ' ')} {r.hotel_name ? `(${r.hotel_name})` : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {r.hotel_receipt_url && (
-                          <button type="button" onClick={() => setReceiptModalReg(r)} className="text-[11px] font-bold text-indigo-700 underline cursor-pointer">
-                            Receipt
-                          </button>
-                        )}
-                        {isW && r.id && onApproveWaitingList && (
-                          <>
-                            <button type="button" onClick={() => handleApproveWaitingList(r.id!)} className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold cursor-pointer">
-                              Approve
-                            </button>
-                            {onBulkCorrectionWaitingList && (
-                              <button type="button" onClick={() => { setReasonText(''); setReasonModal({ type: 'correction', regIds: [r.id!], label: r.participant_name || 'devotee' }); }} className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold cursor-pointer">
-                                Correction
-                              </button>
-                            )}
-                            {onBulkRejectWaitingList && (
-                              <button type="button" onClick={() => { setReasonText(''); setReasonModal({ type: 'reject', regIds: [r.id!], label: r.participant_name || 'devotee' }); }} className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold cursor-pointer">
-                                Reject
-                              </button>
-                            )}
-                          </>
-                        )}
-                        {onViewPass && r.id && (
-                          <button type="button" onClick={() => onViewPass(r.id!)} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold cursor-pointer">
-                            Pass
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          );
-              })
-            )}
-        </div>
-      ) : (
-      <>
-        {/* Bulk Approve / Correction / Reject Bar (when waiting-list rows are selected) */}
-        {selectedWaitingIds.length > 0 && onApproveWaitingList && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
-            <span className="font-bold text-emerald-900">
-              {selectedWaitingIds.length} waiting-list devotee{selectedWaitingIds.length === 1 ? '' : 's'} selected
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={Boolean(bulkApproving)}
-                onClick={() => setSelectedWaitingIds([])}
-                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-              >
-                Clear
-              </button>
-              {onBulkCorrectionWaitingList && (
-                <button
-                  type="button"
-                  disabled={Boolean(bulkApproving)}
-                  onClick={() => {
-                    setReasonText('');
-                    setReasonModal({ type: 'correction', regIds: selectedWaitingIds, label: `${selectedWaitingIds.length} selected devotees` });
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  Correction ({selectedWaitingIds.length})
-                </button>
-              )}
-              {onBulkRejectWaitingList && (
-                <button
-                  type="button"
-                  disabled={Boolean(bulkApproving)}
-                  onClick={() => {
-                    setReasonText('');
-                    setReasonModal({ type: 'reject', regIds: selectedWaitingIds, label: `${selectedWaitingIds.length} selected devotees` });
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  Reject ({selectedWaitingIds.length})
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={Boolean(bulkApproving)}
-                onClick={handleBulkApproveWaitingList}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-60"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>
-                  {bulkApproving
-                    ? `Approving ${bulkApproving.current} / ${bulkApproving.total}...`
-                    : `Approve Selected (${selectedWaitingIds.length})`}
-                </span>
-              </button>
-            </div>
-          </div>
-        )}
+                  </div>
+                )}
 
                 {/* Table of Devotee Accommodation */}
                 <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -1651,206 +1673,206 @@ export default function CampAccommodationTab({
             )}
           </div>
 
-            {/* Reason Modal for Reject / Request Correction (sends email to form submitter) */}
-        {reasonModal && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
-            onClick={() => !submittingReason && setReasonModal(null)}
-          >
+          {/* Reason Modal for Reject / Request Correction (sends email to form submitter) */}
+          {reasonModal && (
             <div
-              className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-2xl border border-slate-200"
-              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+              onClick={() => !submittingReason && setReasonModal(null)}
             >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-black text-slate-900">
-                  {reasonModal.type === 'reject' ? 'Reject Accommodation' : 'Request Accommodation Correction'}
-                </h3>
-                <button
-                  type="button"
-                  disabled={submittingReason}
-                  onClick={() => setReasonModal(null)}
-                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <p className="text-xs text-slate-600">
-                Target: <strong>{reasonModal.label}</strong>. An email with your message will be sent to the devotee/submitter who filled the registration form.
-              </p>
-              <textarea
-                rows={3}
-                value={reasonText}
-                onChange={(e) => setReasonText(e.target.value)}
-                placeholder={
-                  reasonModal.type === 'reject'
-                    ? 'Enter rejection reason...'
-                    : 'Enter what needs to be corrected (e.g. upload valid hotel receipt)...'
-                }
-                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/20"
-              />
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={submittingReason}
-                  onClick={() => setReasonModal(null)}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={submittingReason || !reasonText.trim()}
-                  onClick={async () => {
-                    setSubmittingReason(true);
-                    try {
-                      if (reasonModal.type === 'reject' && onBulkRejectWaitingList) {
-                        await onBulkRejectWaitingList(reasonModal.regIds, reasonText.trim());
-                      } else if (reasonModal.type === 'correction' && onBulkCorrectionWaitingList) {
-                        await onBulkCorrectionWaitingList(reasonModal.regIds, reasonText.trim());
-                      }
-                      setSelectedWaitingIds((prev) => prev.filter((id) => !reasonModal.regIds.includes(id)));
-                      setReasonModal(null);
-                    } finally {
-                      setSubmittingReason(false);
-                    }
-                  }}
-                  className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${reasonModal.type === 'reject' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
-                    }`}
-                >
-                  {submittingReason ? 'Sending...' : reasonModal.type === 'reject' ? 'Reject & Email' : 'Send Correction Email'}
-                </button>
-              </div>
-            </div>
-      </div>
-        )}
-
-      {/* VIEW RECEIPT MODAL */}
-      {receiptModalReg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-start justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold">
-                  <Hotel className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
-                    Outside Hotel Booking Receipt
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {receiptModalReg.participant_name} &bull; {receiptModalReg.hotel_name || 'Hotel Stay'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReceiptModalReg(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+              <div
+                className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-2xl border border-slate-200"
+                onClick={(e) => e.stopPropagation()}
               >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Attendee:</span>
-                  <span className="font-bold text-slate-900">{receiptModalReg.participant_name}</span>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-black text-slate-900">
+                    {reasonModal.type === 'reject' ? 'Reject Accommodation' : 'Request Accommodation Correction'}
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={submittingReason}
+                    onClick={() => setReasonModal(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">WhatsApp:</span>
-                  <span className="font-bold text-slate-900">{receiptModalReg.whatsapp || receiptModalReg.poc_contact || '-'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Center:</span>
-                  <span className="font-bold text-slate-900">{receiptModalReg.voice_name || receiptModalReg.current_center || 'General'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Hotel Name:</span>
-                  <span className="font-bold text-indigo-950">{receiptModalReg.hotel_name || 'Outside Stay'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Dates of Stay:</span>
-                  <span className="font-bold text-slate-900">
-                    {formatParticipantMealDate(receiptModalReg.first_meal_date, camp?.start_date, camp?.meal_pricing)} → {formatParticipantMealDate(receiptModalReg.last_meal_date, camp?.start_date, camp?.meal_pricing)}
-                  </span>
+                <p className="text-xs text-slate-600">
+                  Target: <strong>{reasonModal.label}</strong>. An email with your message will be sent to the devotee/submitter who filled the registration form.
+                </p>
+                <textarea
+                  rows={3}
+                  value={reasonText}
+                  onChange={(e) => setReasonText(e.target.value)}
+                  placeholder={
+                    reasonModal.type === 'reject'
+                      ? 'Enter rejection reason...'
+                      : 'Enter what needs to be corrected (e.g. upload valid hotel receipt)...'
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={submittingReason}
+                    onClick={() => setReasonModal(null)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingReason || !reasonText.trim()}
+                    onClick={async () => {
+                      setSubmittingReason(true);
+                      try {
+                        if (reasonModal.type === 'reject' && onBulkRejectWaitingList) {
+                          await onBulkRejectWaitingList(reasonModal.regIds, reasonText.trim());
+                        } else if (reasonModal.type === 'correction' && onBulkCorrectionWaitingList) {
+                          await onBulkCorrectionWaitingList(reasonModal.regIds, reasonText.trim());
+                        }
+                        setSelectedWaitingIds((prev) => prev.filter((id) => !reasonModal.regIds.includes(id)));
+                        setReasonModal(null);
+                      } finally {
+                        setSubmittingReason(false);
+                      }
+                    }}
+                    className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${reasonModal.type === 'reject' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+                      }`}
+                  >
+                    {submittingReason ? 'Sending...' : reasonModal.type === 'reject' ? 'Reject & Email' : 'Send Correction Email'}
+                  </button>
                 </div>
               </div>
+            </div>
+          )}
 
-              {receiptModalReg.hotel_receipt_url ? (
-                <div className="space-y-2">
-                  <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-100 flex items-center justify-center min-h-[220px] max-h-[360px]">
-                    {receiptModalReg.hotel_receipt_url.toLowerCase().endsWith('.pdf') ? (
-                      <div className="p-6 text-center space-y-2">
-                        <FileSpreadsheet className="w-12 h-12 text-slate-400 mx-auto" />
-                        <p className="text-xs text-slate-600 font-bold">PDF Document Attached</p>
+          {/* VIEW RECEIPT MODAL */}
+          {receiptModalReg && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200">
+              <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+                <div className="flex items-start justify-between pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold">
+                      <Hotel className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
+                        Outside Hotel Booking Receipt
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {receiptModalReg.participant_name} &bull; {receiptModalReg.hotel_name || 'Hotel Stay'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptModalReg(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Attendee:</span>
+                      <span className="font-bold text-slate-900">{receiptModalReg.participant_name}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">WhatsApp:</span>
+                      <span className="font-bold text-slate-900">{receiptModalReg.whatsapp || receiptModalReg.poc_contact || '-'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Center:</span>
+                      <span className="font-bold text-slate-900">{receiptModalReg.voice_name || receiptModalReg.current_center || 'General'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Hotel Name:</span>
+                      <span className="font-bold text-indigo-950">{receiptModalReg.hotel_name || 'Outside Stay'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Dates of Stay:</span>
+                      <span className="font-bold text-slate-900">
+                        {formatParticipantMealDate(receiptModalReg.first_meal_date, camp?.start_date, camp?.meal_pricing)} → {formatParticipantMealDate(receiptModalReg.last_meal_date, camp?.start_date, camp?.meal_pricing)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {receiptModalReg.hotel_receipt_url ? (
+                    <div className="space-y-2">
+                      <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-100 flex items-center justify-center min-h-[220px] max-h-[360px]">
+                        {receiptModalReg.hotel_receipt_url.toLowerCase().endsWith('.pdf') ? (
+                          <div className="p-6 text-center space-y-2">
+                            <FileSpreadsheet className="w-12 h-12 text-slate-400 mx-auto" />
+                            <p className="text-xs text-slate-600 font-bold">PDF Document Attached</p>
+                            <a
+                              href={receiptModalReg.hotel_receipt_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open PDF Document</span>
+                            </a>
+                          </div>
+                        ) : (
+                          <img
+                            src={receiptModalReg.hotel_receipt_url}
+                            alt="Booking Receipt"
+                            className="max-h-[350px] w-auto object-contain mx-auto"
+                            onError={(e) => {
+                              // Fallback if image blocked or cross-origin
+                              const target = e.currentTarget;
+                              target.style.display = 'none';
+                              const parent = target.parentElement;
+                              if (parent) {
+                                parent.innerHTML = `<div class="p-6 text-center space-y-2"><p class="text-xs text-slate-600 font-bold">External Google Drive File</p><a href="${receiptModalReg.hotel_receipt_url}" target="_blank" rel="noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">Open File in Google Drive</a></div>`;
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between">
                         <a
                           href={receiptModalReg.hotel_receipt_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-800 underline"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Open PDF Document</span>
+                          <span>Open full proof in new tab</span>
                         </a>
+
+                        {Boolean(receiptModalReg.is_waiting_list && !receiptModalReg.waiting_list_approved_at) && onApproveWaitingList && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const id = receiptModalReg.id;
+                              setReceiptModalReg(null);
+                              if (id) handleApproveWaitingList(id);
+                            }}
+                            className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Approve Waiting List</span>
+                          </button>
+                        )}
                       </div>
-                    ) : (
-                      <img
-                        src={receiptModalReg.hotel_receipt_url}
-                        alt="Booking Receipt"
-                        className="max-h-[350px] w-auto object-contain mx-auto"
-                        onError={(e) => {
-                          // Fallback if image blocked or cross-origin
-                          const target = e.currentTarget;
-                          target.style.display = 'none';
-                          const parent = target.parentElement;
-                          if (parent) {
-                            parent.innerHTML = `<div class="p-6 text-center space-y-2"><p class="text-xs text-slate-600 font-bold">External Google Drive File</p><a href="${receiptModalReg.hotel_receipt_url}" target="_blank" rel="noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">Open File in Google Drive</a></div>`;
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <a
-                      href={receiptModalReg.hotel_receipt_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-800 underline"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open full proof in new tab</span>
-                    </a>
-
-                    {Boolean(receiptModalReg.is_waiting_list && !receiptModalReg.waiting_list_approved_at) && onApproveWaitingList && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const id = receiptModalReg.id;
-                          setReceiptModalReg(null);
-                          if (id) handleApproveWaitingList(id);
-                        }}
-                        className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Approve Waiting List</span>
-                      </button>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="p-8 text-center text-slate-500 text-xs font-medium border border-dashed border-slate-200 rounded-xl">
+                      No hotel receipt URL provided.
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <div className="p-8 text-center text-slate-500 text-xs font-medium border border-dashed border-slate-200 rounded-xl">
-                  No hotel receipt URL provided.
-                </div>
-              )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
-    </>
-  )
-}
+          )}
+        </>
+      )
+      }
     </div >
   );
 }
