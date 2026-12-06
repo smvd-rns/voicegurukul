@@ -35,7 +35,8 @@ import {
   superAdminUpdateCampRegistrationAction,
   verifyAndApproveCampBatchAction,
   rejectCampBatchAction,
-  requestCorrectionCampBatchAction
+  requestCorrectionCampBatchAction,
+  requestCorrectionCampRegistrationAction
 } from '../../actions';
 
 function formatDisplayDate(val: any): string {
@@ -2699,7 +2700,16 @@ export default function CampRegistrationsAdminPage() {
                   <span className="truncate">Policy Calculation</span>
                 </span>
                 <p className="text-[9px] sm:text-[10px] text-slate-500 mt-1 leading-snug line-clamp-2 sm:line-clamp-none">
-                  Computed on base fee, meals &amp; accommodation. Gateway fees (2%) are non-refundable.
+                  {(() => {
+                    const surchargePct = Number(
+                      camp?.payment_config?.surcharge_percent ??
+                      (camp as any)?.online_payment_surcharge_percent ??
+                      0
+                    );
+                    return surchargePct > 0
+                      ? `Computed on base fee, meals & accommodation. Gateway fees (${surchargePct}%) are non-refundable.`
+                      : 'Computed on base fee, meals & accommodation. Gateway fees are non-refundable.';
+                  })()}
                 </p>
               </div>
             </div>
@@ -3097,6 +3107,45 @@ export default function CampRegistrationsAdminPage() {
             onApproveWaitingList={async (regId) => {
               handleOpenApproveWaitingListModal(regId);
             }}
+            onBulkApproveWaitingList={async (regIds) => {
+              let approved = 0;
+              for (const id of regIds) {
+                const res = await approveCampWaitingListRegistrationAction(id);
+                if (res.success) approved++;
+              }
+              if (approved > 0) {
+                toast.success(`Approved ${approved} of ${regIds.length} waiting-list registrations!`);
+              } else {
+                toast.error('Failed to approve selected waiting-list registrations.');
+              }
+              await loadData();
+            }}
+            onBulkRejectWaitingList={async (regIds, reason) => {
+              let count = 0;
+              for (const id of regIds) {
+                const res = await rejectCampRegistrationAction(id, reason);
+                if (res.success) count++;
+              }
+              if (count > 0) {
+                toast.success(`Rejected ${count} registration(s) and emailed the form submitter.`);
+              } else {
+                toast.error('Failed to reject selected registrations.');
+              }
+              await loadData();
+            }}
+            onBulkCorrectionWaitingList={async (regIds, reason) => {
+              let count = 0;
+              for (const id of regIds) {
+                const res = await requestCorrectionCampRegistrationAction(id, reason);
+                if (res.success) count++;
+              }
+              if (count > 0) {
+                toast.success(`Requested correction for ${count} registration(s) and emailed the form submitter.`);
+              } else {
+                toast.error('Failed to request correction.');
+              }
+              await loadData();
+            }}
             onRefresh={() => {
               loadData();
             }}
@@ -3156,8 +3205,8 @@ export default function CampRegistrationsAdminPage() {
                 type="button"
                 onClick={() => setPocSubTab('bulk')}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${pocSubTab === 'bulk'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
               >
                 <span>Center &amp; Bulk POCs</span>
@@ -3170,8 +3219,8 @@ export default function CampRegistrationsAdminPage() {
                 type="button"
                 onClick={() => setPocSubTab('individual')}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${pocSubTab === 'individual'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
               >
                 <span>Individual Registrations (Self-POC)</span>
@@ -3978,11 +4027,18 @@ export default function CampRegistrationsAdminPage() {
                                       </span>
                                     )}
                                   </div>
-                                ) : b.refundStatus === 'pending' || (b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0) ? (
+                                ) : b.refundStatus === 'pending' ? (
                                   <div className="space-y-0.5">
                                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10.5px] animate-pulse">
                                       <Undo2 className="w-3 h-3 text-rose-600" />
                                       <span>Refund Pending</span>
+                                    </span>
+                                  </div>
+                                ) : b.cancelledAttendeesCount > 0 && b.activeAttendeesCount === 0 ? (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 font-bold text-[10.5px]">
+                                      <XCircle className="w-3 h-3 text-slate-500" />
+                                      <span>{b.status === 'completed' ? 'Cancelled' : 'Cancelled (Unpaid)'}</span>
                                     </span>
                                   </div>
                                 ) : (
