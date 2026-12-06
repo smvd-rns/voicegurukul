@@ -1214,28 +1214,27 @@ function CampDashboardContent() {
     const fEndIdx = matchCampDateToIndex(campDates, formData.lastMealDate);
 
     for (const b of batches) {
-          if (!b.isFull) continue;
-          if (campDates.length > 0 && fStartIdx >= 0 && fEndIdx >= 0) {
-            const bStartIdx = matchCampDateToIndex(campDates, b.start_date);
-            const bEndIdx = matchCampDateToIndex(campDates, b.end_date);
-            if (bStartIdx >= 0 && bEndIdx >= 0) {
-              if (!(fEndIdx < bStartIdx || fStartIdx > bEndIdx)) {
-                return true;
-              }
-              continue;
-            }
-          }
-          const fStart = String(formData.firstMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
-          const fEnd = String(formData.lastMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
-          const bStart = String(b.start_date || '').trim().toLowerCase().replace(/\s+/g, '');
-          const bEnd = String(b.end_date || '').trim().toLowerCase().replace(/\s+/g, '');
-          if ((!bStart && !bEnd) || (bStart && fStart === bStart) || (bEnd && fEnd === bEnd)) {
+      if (!b.isFull) continue;
+      if (campDates.length > 0 && fStartIdx >= 0 && fEndIdx >= 0) {
+        const bStartIdx = matchCampDateToIndex(campDates, b.start_date);
+        const bEndIdx = matchCampDateToIndex(campDates, b.end_date);
+        if (bStartIdx >= 0 && bEndIdx >= 0) {
+          if (!(fEndIdx < bStartIdx || fStartIdx > bEndIdx)) {
             return true;
           }
+          continue;
         }
-        return false;
-      }, [capacityStatus, isBrahmachari, formData.firstMealDate, formData.lastMealDate]);
-}, [capacityStatus, isBrahmachari, selectedCamp, formData.firstMealDate, formData.lastMealDate]);
+      }
+      const fStart = String(formData.firstMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
+      const fEnd = String(formData.lastMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
+      const bStart = String(b.start_date || '').trim().toLowerCase().replace(/\s+/g, '');
+      const bEnd = String(b.end_date || '').trim().toLowerCase().replace(/\s+/g, '');
+      if ((!bStart && !bEnd) || (bStart && fStart === bStart) || (bEnd && fEnd === bEnd)) {
+        return true;
+      }
+    }
+return false;
+  }, [capacityStatus, isBrahmachari, selectedCamp, formData.firstMealDate, formData.lastMealDate]);
 
 const isArrangingOwnStay = useMemo(() => {
   return !isBrahmachari && (formData.accommodation === 'No' || isCvFullForSelectedDates);

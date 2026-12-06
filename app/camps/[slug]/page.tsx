@@ -923,44 +923,32 @@ export default function PublicCampRegistrationPage() {
     const batches = capacityStatus.batches || [];
     if (batches.length === 0) return false;
 
-    const fStart = String(formData.firstMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
-    const fEnd = String(formData.lastMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
     const campDates = camp ? buildCampDates(camp) : [];
     const fStartIdx = matchCampDateToIndex(campDates, formData.firstMealDate);
     const fEndIdx = matchCampDateToIndex(campDates, formData.lastMealDate);
 
     for (const b of batches) {
-      if (b.isFull) {
-        const bStart = String(b.start_date || '').trim().toLowerCase().replace(/\s+/g, '');
-        const bEnd = String(b.end_date || '').trim().toLowerCase().replace(/\s+/g, '');
-        if (
-          (bStart && (fStart.includes(bStart) || bStart.includes(fStart))) ||
-          (bEnd && (fEnd.includes(bEnd) || bEnd.includes(fEnd))) ||
-          (!bStart && !bEnd)
-        ) {
-          return true;
-          if (!b.isFull) continue;
-          if (campDates.length > 0 && fStartIdx >= 0 && fEndIdx >= 0) {
-            const bStartIdx = matchCampDateToIndex(campDates, b.start_date);
-            const bEndIdx = matchCampDateToIndex(campDates, b.end_date);
-            if (bStartIdx >= 0 && bEndIdx >= 0) {
-              if (!(fEndIdx < bStartIdx || fStartIdx > bEndIdx)) {
-                return true;
+            if (!b.isFull) continue;
+            if (campDates.length > 0 && fStartIdx >= 0 && fEndIdx >= 0) {
+              const bStartIdx = matchCampDateToIndex(campDates, b.start_date);
+              const bEndIdx = matchCampDateToIndex(campDates, b.end_date);
+              if (bStartIdx >= 0 && bEndIdx >= 0) {
+                if (!(fEndIdx < bStartIdx || fStartIdx > bEndIdx)) {
+                  return true;
+                }
+                continue;
               }
-              continue;
-            }
-          }
-          const fStart = String(formData.firstMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
-          const fEnd = String(formData.lastMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
-          const bStart = String(b.start_date || '').trim().toLowerCase().replace(/\s+/g, '');
-          const bEnd = String(b.end_date || '').trim().toLowerCase().replace(/\s+/g, '');
-          if ((!bStart && !bEnd) || (bStart && fStart === bStart) || (bEnd && fEnd === bEnd)) {
-            return true;
-          }
-        }
-        return false;
-      }, [capacityStatus, isBrahmachari, formData.firstMealDate, formData.lastMealDate]);
-}, [capacityStatus, isBrahmachari, camp, formData.firstMealDate, formData.lastMealDate]);
+      }
+const fStart = String(formData.firstMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
+const fEnd = String(formData.lastMealDate || '').trim().toLowerCase().replace(/\s+/g, '');
+const bStart = String(b.start_date || '').trim().toLowerCase().replace(/\s+/g, '');
+const bEnd = String(b.end_date || '').trim().toLowerCase().replace(/\s+/g, '');
+if ((!bStart && !bEnd) || (bStart && fStart === bStart) || (bEnd && fEnd === bEnd)) {
+  return true;
+}
+    }
+return false;
+  }, [capacityStatus, isBrahmachari, camp, formData.firstMealDate, formData.lastMealDate]);
 
 const isArrangingOwnStay = useMemo(() => {
   return !isBrahmachari && (formData.accommodation === 'No' || isCvFullForSelectedDates);
