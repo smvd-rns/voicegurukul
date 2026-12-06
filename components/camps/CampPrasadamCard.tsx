@@ -30,6 +30,21 @@ export default function CampPrasadamCard({
   const [activeTab, setActiveTab] = useState<'meal_card' | 'delegate_pass'>('meal_card');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloading, setDownloading] = useState(false);
+  const [allotment, setAllotment] = useState<any>(registration?.accommodation_allotment || null);
+
+  useEffect(() => {
+    if (!registration?.id || registration?.accommodation_allotment) return;
+    let cancelled = false;
+    fetch(`/api/camps/accommodation/allotments?registrationId=${registration.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!cancelled && json?.success && json.allotment) {
+          setAllotment(json.allotment);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [registration?.id, registration?.accommodation_allotment]);
 
   const reg = registration;
   const isCancelled = Boolean(
@@ -217,8 +232,8 @@ export default function CampPrasadamCard({
       .catch((err) => console.error('Failed to generate QR code', err));
   }, [reg.id]);
 
-  // Robust isolated iframe printing: renders ONLY the pass on Page 1, never blank
-  const handlePrint = () => {
+  // Robust isolated iframe printing: prints the exact HD Pass image so both Prasadam Card & Official Delegate Pass match 100%
+  const handlePrint = async () => {
     if (isCancelled) {
       alert('This pass has been cancelled/refunded and cannot be printed.');
       return;
@@ -231,13 +246,14 @@ export default function CampPrasadamCard({
       alert('This pass is pending payment verification and cannot be printed.');
       return;
     }
-    const cardEl = document.getElementById('prasadam-card-print-target');
-    if (!cardEl) {
-      window.print();
-      return;
-    }
 
     try {
+      const pngUrl = await buildPassCanvasDataUrl();
+      if (!pngUrl) {
+        window.print();
+        return;
+      }
+
       let iframe = document.getElementById('camp-pass-print-iframe') as HTMLIFrameElement | null;
       if (!iframe) {
         iframe = document.createElement('iframe');
@@ -252,11 +268,6 @@ export default function CampPrasadamCard({
         document.body.appendChild(iframe);
       }
 
-      // Collect all stylesheet rules from page so Tailwind classes work inside iframe
-      const styles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-        .map((el) => el.outerHTML)
-        .join('\n');
-
       const iframeDoc = iframe.contentWindow?.document;
       if (iframeDoc) {
         iframeDoc.open();
@@ -266,65 +277,34 @@ export default function CampPrasadamCard({
             <head>
               <title>Camp Pass #${displayToken} - ${campTitle}</title>
               <meta charset="utf-8" />
-              ${styles}
               <style>
-                @page {
-                  size: auto;
-                  margin: 6mm;
-                }
-                * {
-                  box-sizing: border-box;
-                  -webkit-print-color-adjust: exact !important;
-                  print-color-adjust: exact !important;
-                }
-                html, body {
-                  margin: 0 !important;
-                  padding: 0 !important;
-                  background: #ffffff !important;
-                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                }
-                .print-outer {
-                  display: flex;
-                  justify-content: flex-start;
-                  align-items: flex-start;
-                  padding: 6px;
-                }
-                #prasadam-card-print-target {
-                  position: relative !important;
-                  left: auto !important;
-                  top: auto !important;
-                  width: 9.6cm !important;
-                  max-width: 9.6cm !important;
-                  height: auto !important;
-                  max-height: none !important;
-                  border: 2px solid #000000 !important;
-                  border-radius: 8px !important;
-                  padding: 8px 10px !important;
-                  background: #ffffff !important;
-                  margin: 0 !important;
-                  display: block !important;
-                  overflow: visible !important;
-                  box-sizing: border-box !important;
-                }
-                table {
-                  border-collapse: collapse;
-                  width: 100%;
-                }
+                @page { size: auto; margin: 8mm; }
+                html, body { margin: 0; padding: 0; background: #ffffff; }
+                .wrap { display: flex; justify-content: flex-start; align-items: flex-start; padding: 4px; }
+                img { width: 10.5cm; max-width: 100%; height: auto; display: block; }
               </style>
             </head>
             <body>
-              <div class="print-outer">
-                ${cardEl.outerHTML}
+              <div class="wrap">
+                <img id="pass-print-img" src="${pngUrl}" alt="Camp Pass" />
               </div>
             </body>
           </html>
         `);
         iframeDoc.close();
 
-        setTimeout(() => {
-          iframe?.contentWindow?.focus();
-          iframe?.contentWindow?.print();
-        }, 250);
+        const imgEl = iframeDoc.getElementById('pass-print-img') as HTMLImageElement | null;
+        if (imgEl && !imgEl.complete) {
+          imgEl.onload = () => {
+            iframe?.contentWindow?.focus();
+            iframe?.contentWindow?.print();
+          };
+        } else {
+          setTimeout(() => {
+            iframe?.contentWindow?.focus();
+            iframe?.contentWindow?.print();
+          }, 150);
+        }
         return;
       }
     } catch (err) {
@@ -334,190 +314,185 @@ export default function CampPrasadamCard({
     window.print();
   };
 
-  // High-Resolution 300+ DPI PNG Pass Card Generator (No Blur, Ultra-Sharp!)
-  const handleDownloadHdPass = async () => {
-    if (isCancelled) {
-      alert('This pass has been cancelled/refunded and cannot be downloaded.');
-      return;
+  // High-Resolution 300+ DPI PNG generator shared by Download HD & Print / Save Pass
+  const buildPassCanvasDataUrl = async (): Promise<string | null> => {
+    const scale = 3;
+    const w = 390;
+    const numTiers = Math.max(1, tiers.length);
+    const tablesBottom = 148 + (numTiers - 1) * 76 + 70;
+    const h = Math.max(numTiers > 1 ? 360 : 285, tablesBottom + 40);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w * scale;
+    canvas.height = h * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.scale(scale, scale);
+
+    // Pre-load QR image if available
+    let qrImg: HTMLImageElement | null = null;
+    if (qrDataUrl) {
+      qrImg = await new Promise<HTMLImageElement>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(img);
+        img.src = qrDataUrl;
+      });
     }
-    if (isWaitingList) {
-      alert('This pass is on the Waiting List awaiting administrative review of accommodation bandwidth.');
-      return;
-    }
-    if (isPendingApproval) {
-      alert('This pass is pending payment verification and cannot be downloaded.');
-      return;
-    }
-    setDownloading(true);
+
+    // Pre-load VOICE Logo image
+    let logoImg: HTMLImageElement | null = null;
     try {
-      const scale = 3;
-      const w = 390;
-      const numTiers = Math.max(1, tiers.length);
-      const tablesBottom = 148 + (numTiers - 1) * 76 + 70;
-      const h = Math.max(numTiers > 1 ? 360 : 285, tablesBottom + 40);
+      logoImg = await new Promise<HTMLImageElement>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(img);
+        img.src = '/images/voice-logo.png';
+      });
+    } catch {
+      // Fallback gracefully to text if offline
+    }
 
-      const canvas = document.createElement('canvas');
-      canvas.width = w * scale;
-      canvas.height = h * scale;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
 
-      ctx.scale(scale, scale);
-
-      // Pre-load QR image if available
-      let qrImg: HTMLImageElement | null = null;
-      if (qrDataUrl) {
-        qrImg = await new Promise<HTMLImageElement>((resolve) => {
-          const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = () => resolve(img);
-          img.src = qrDataUrl;
-        });
+    const drawRoundRect = (
+      x: number, y: number, rw: number, rh: number, rad: number,
+      fillColor?: string, strokeColor?: string, strokeWidth = 1
+    ) => {
+      ctx.beginPath();
+      ctx.roundRect(x, y, rw, rh, rad);
+      if (fillColor) {
+        ctx.fillStyle = fillColor;
+        ctx.fill();
       }
-
-      // Pre-load VOICE Logo image
-      let logoImg: HTMLImageElement | null = null;
-      try {
-        logoImg = await new Promise<HTMLImageElement>((resolve) => {
-          const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = () => resolve(img);
-          img.src = '/images/voice-logo.png';
-        });
-      } catch {
-        // Fallback gracefully to text if offline
+      if (strokeColor) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
       }
+    };
 
-      // Draw background
+    // Official Delegate Pass Canvas
+    if (activeTab === 'delegate_pass') {
+      const dpW = 420;
+      const dpH = allotment ? 305 : 275;
+      canvas.width = dpW * scale;
+      canvas.height = dpH * scale;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
+      ctx.fillRect(0, 0, dpW, dpH);
+      drawRoundRect(4, 4, dpW - 8, dpH - 8, 14, '#ffffff', '#cbd5e1', 1.5);
 
-      const drawRoundRect = (
-        x: number, y: number, rw: number, rh: number, rad: number,
-        fillColor?: string, strokeColor?: string, strokeWidth = 1
-      ) => {
-        ctx.beginPath();
-        ctx.roundRect(x, y, rw, rh, rad);
-        if (fillColor) {
-          ctx.fillStyle = fillColor;
-          ctx.fill();
-        }
-        if (strokeColor) {
-          ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = strokeWidth;
-          ctx.stroke();
-        }
-      };
+      // Header Gradient Banner (Sea Blue)
+      const grad = ctx.createLinearGradient(12, 12, dpW - 12, 102);
+      grad.addColorStop(0, '#0284c7');
+      grad.addColorStop(1, '#1d4ed8');
+      drawRoundRect(12, 12, dpW - 24, 90, 10, grad as any);
 
-      // Card outer border
-      if (activeTab === 'delegate_pass') {
-        const dpW = 400;
-        const dpH = 275;
-        canvas.width = dpW * scale;
-        canvas.height = dpH * scale;
-        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      // Header Tag & Token
+      drawRoundRect(20, 20, 134, 18, 4, 'rgba(255, 255, 255, 0.22)');
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('OFFICIAL DELEGATE PASS', 87, 29);
 
-        // Background
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, dpW, dpH);
-        drawRoundRect(4, 4, dpW - 8, dpH - 8, 14, '#ffffff', '#cbd5e1', 1.5);
+      drawRoundRect(dpW - 88, 20, 68, 18, 4, 'rgba(0, 0, 0, 0.25)');
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 9px monospace, sans-serif';
+      ctx.fillText(`Token: #${displayToken}`, dpW - 54, 29);
 
-        // Header Gradient Banner (Sea Blue)
-        const grad = ctx.createLinearGradient(12, 12, dpW - 24, 95);
-        grad.addColorStop(0, '#0284c7');
-        grad.addColorStop(1, '#0369a1');
-        drawRoundRect(12, 12, dpW - 24, 90, 10, grad as any);
-
-        // Header Tag & Token
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-        ctx.fillRect(20, 20, 130, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('OFFICIAL DELEGATE PASS', 85, 29);
-
-        // Token Pill
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-        ctx.fillRect(dpW - 84, 20, 64, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 9px monospace, sans-serif';
-        ctx.fillText(`Token: #${displayToken}`, dpW - 52, 29);
-
-        // VOICE Institutional Branding
-        if (logoImg && logoImg.width > 0) {
-          const dpLogoH = 22;
-          const dpLogoW = (logoImg.width / logoImg.height) * dpLogoH;
-          drawRoundRect(20, 44, dpLogoW + 8, dpLogoH + 6, 4, '#ffffff');
-          ctx.drawImage(logoImg, 24, 47, dpLogoW, dpLogoH);
-        } else {
-          ctx.textAlign = 'left';
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif';
-          ctx.fillText('V O I C E', 20, 48);
-
-          ctx.fillStyle = '#fef3c7';
-          ctx.font = '700 7px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-          ctx.fillText('Rekindling Wisdom, Reviving Love', 20, 59);
-        }
-
-        // Camp Title & Venue
+      if (logoImg && logoImg.width > 0) {
+        const dpLogoH = 22;
+        const dpLogoW = (logoImg.width / logoImg.height) * dpLogoH;
+        drawRoundRect(20, 44, dpLogoW + 8, dpLogoH + 6, 4, '#ffffff');
+        ctx.drawImage(logoImg, 24, 47, dpLogoW, dpLogoH);
+      } else {
         ctx.textAlign = 'left';
         ctx.fillStyle = '#ffffff';
-        ctx.font = '900 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillText(campTitle, 20, 77, dpW - 60);
-
-        ctx.font = '600 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-        ctx.fillText(`Venue: ${reg.camp_venue || 'Central VOICE, Pune'}`, 20, 93, dpW - 60);
-
-        // Devotee Details Box
-        drawRoundRect(12, 110, dpW - 120, 150, 10, '#f8fafc', '#e2e8f0', 1);
-
-        const rows = [
-          ['Attendee Name:', reg.participant_name, '#0f172a', true],
-          ['Camp:', reg.camp_track || 'Standard', '#0369a1', true],
-          ['WhatsApp:', reg.whatsapp || reg.poc_contact || '-', '#334155', false],
-          ['Center:', resolvedUserCenter, '#0f172a', false],
-          ['Booking Group:', reg.group_id, '#1e293b', true],
-          ['Accommodation:', reg.accommodation === 'Yes' ? 'Provided (Included)' : 'Day Scholar', '#334155', false],
-          ['Payment Status:', (reg.payment_status || 'COMPLETED').toUpperCase(), '#047857', true],
-        ];
-
-        let currY = 124;
-        rows.forEach(([label, val, color, isBold]) => {
-          ctx.textAlign = 'left';
-          ctx.fillStyle = '#64748b';
-          ctx.font = '600 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-          ctx.fillText(label as string, 22, currY);
-
-          ctx.textAlign = 'right';
-          ctx.fillStyle = color as string;
-          ctx.font = `${isBold ? '800' : '600'} 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-          ctx.fillText(String(val), dpW - 130, currY, 150);
-          currY += 19;
-        });
-
-        // QR Box
-        drawRoundRect(dpW - 100, 110, 88, 150, 10, '#ffffff', '#e2e8f0', 1);
-        if (qrImg) {
-          ctx.drawImage(qrImg, dpW - 92, 120, 72, 72);
-        }
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#64748b';
-        ctx.font = '800 6.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillText('SCAN TO VERIFY', dpW - 56, 206);
-
-        // Download
-        const a = document.createElement('a');
-        a.download = `${campTitle.replace(/\s+/g, '-')}-Official-Delegate-Pass-${displayToken}.png`;
-        a.href = canvas.toDataURL('image/png', 1.0);
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setDownloading(false);
-        return;
+        ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif';
+        ctx.fillText('V O I C E', 20, 48);
       }
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(campTitle, 20, 77, dpW - 60);
+
+      ctx.font = '600 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.fillText(`Venue: ${reg.camp_venue || 'Central VOICE, Pune'}`, 20, 93, dpW - 60);
+
+      // Devotee Details Box
+      const boxH = dpH - 122;
+      drawRoundRect(12, 110, dpW - 120, boxH, 10, '#f8fafc', '#e2e8f0', 1);
+
+      const accStrDp = String(reg.accommodation || '').trim().toLowerCase();
+      const needsCampAccDp = accStrDp === 'yes' || accStrDp.includes('cv');
+      const rows = [
+        ['Attendee Name:', reg.participant_name, '#0f172a', true],
+        ['Camp:', reg.camp_track || 'Standard', '#0369a1', true],
+        ['Registered Dates:', participantDateRange || '-', '#0f172a', true],
+        ['WhatsApp:', reg.whatsapp || reg.poc_contact || '-', '#334155', false],
+        ['Center:', resolvedUserCenter, '#0f172a', false],
+        ['Booking Group:', reg.group_id, '#1e293b', true],
+        ['Payment Status:', (reg.payment_status || 'COMPLETED').toUpperCase(), '#047857', true],
+      ];
+
+      let currY = 123;
+      rows.forEach(([label, val, color, isBold]) => {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillText(label as string, 22, currY);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = color as string;
+        ctx.font = `${isBold ? '800' : '600'} 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillText(String(val), dpW - 120, currY, 170);
+        currY += 18;
+      });
+
+      // Highlighted Accommodation Box inside Delegate Pass
+      const stayTextDp = allotment
+        ? `${allotment.venue_name} • ${allotment.unit_name}${allotment.floor ? ` (${allotment.floor})` : ''}`
+        : needsCampAccDp
+        ? 'Not yet allocated'
+        : `Outside Accommodation${reg.hotel_name ? ` (${reg.hotel_name})` : ''}`;
+      const stayBg = allotment ? '#f0fdfa' : needsCampAccDp ? '#fffbeb' : '#f1f5f9';
+      const stayStroke = allotment ? '#99f6e4' : needsCampAccDp ? '#fde68a' : '#cbd5e1';
+      const stayColor = allotment ? '#0f766e' : needsCampAccDp ? '#b45309' : '#334155';
+      const stayBoxH = allotment && (allotment.location_address || allotment.contact_phone) ? 38 : 24;
+      drawRoundRect(18, currY - 6, dpW - 132, stayBoxH, 7, stayBg, stayStroke, 1);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = stayColor;
+      ctx.font = '800 8px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(`STAY: ${stayTextDp}`, 24, currY + 4, dpW - 144);
+      if (allotment && (allotment.location_address || allotment.contact_phone)) {
+        ctx.fillStyle = '#475569';
+        ctx.font = '600 7px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        const subLine = [allotment.location_address, allotment.contact_phone ? `Ph: ${allotment.contact_phone}` : ''].filter(Boolean).join(' • ');
+        ctx.fillText(subLine, 24, currY + 18, dpW - 144);
+      }
+
+      // QR Box
+      drawRoundRect(dpW - 100, 110, 88, boxH, 10, '#ffffff', '#e2e8f0', 1);
+      if (qrImg) {
+        ctx.drawImage(qrImg, dpW - 92, 124, 72, 72);
+      }
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#64748b';
+      ctx.font = '800 6.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText('SCAN TO VERIFY', dpW - 56, 210);
+
+      return canvas.toDataURL('image/png', 1.0);
+    }
+
+    // Prasadam Card Canvas (continue below)
 
       drawRoundRect(4, 4, w - 8, h - 8, 12, '#ffffff', '#0f172a', 2);
 
@@ -580,21 +555,36 @@ export default function CampPrasadamCard({
       ctx.textAlign = 'left';
       ctx.fillStyle = '#64748b';
       ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText('CENTER:', 14, 107);
+      ctx.fillText('CENTER:', 14, 103);
       ctx.fillStyle = '#0f172a';
       ctx.font = '800 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText(resolvedUserCenter, 60, 106, 230);
+      ctx.fillText(resolvedUserCenter, 60, 103, 230);
 
       // Camp
       ctx.fillStyle = '#64748b';
       ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText('CAMP:', 14, 121);
+      ctx.fillText('CAMP:', 14, 116);
       ctx.fillStyle = '#92400e';
       ctx.font = '800 9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
       const trackDateStr = participantDateRange
         ? ` (${participantDateRange})`
         : '';
-      ctx.fillText(`${reg.camp_track || 'Standard Track'}${trackDateStr}`, 56, 120, 234);
+      ctx.fillText(`${reg.camp_track || 'Standard Track'}${trackDateStr}`, 56, 116, 234);
+
+      // Stay / Accommodation (cleanly spaced above divider at y=140)
+      const accStrCanvas = String(reg.accommodation || '').trim().toLowerCase();
+      const needsCampAccCanvas = accStrCanvas === 'yes' || accStrCanvas.includes('cv');
+      const stayLabelCanvas = allotment
+        ? `${allotment.venue_name} • ${allotment.unit_name}${allotment.floor ? ` (${allotment.floor})` : ''}`
+        : needsCampAccCanvas
+        ? 'Not yet allocated'
+        : `Outside Accommodation${reg.hotel_name ? ` (${reg.hotel_name})` : ''}`;
+      ctx.fillStyle = '#64748b';
+      ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText('STAY:', 14, 129);
+      ctx.fillStyle = allotment ? '#0f766e' : needsCampAccCanvas ? '#b45309' : '#334155';
+      ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(stayLabelCanvas, 52, 129, 238);
 
       // QR Code Box on right
       drawRoundRect(296, 48, 80, 88, 8, '#ffffff', '#94a3b8', 1);
@@ -740,11 +730,31 @@ export default function CampPrasadamCard({
       ctx.font = '700 8px monospace, sans-serif';
       ctx.fillText(`#${displayToken}`, 376, footerY);
 
-      // Download clean HD PNG
-      const pngUrl = canvas.toDataURL('image/png', 1.0);
+    return canvas.toDataURL('image/png', 1.0);
+  };
+
+  const handleDownloadHdPass = async () => {
+    if (isCancelled) {
+      alert('This pass has been cancelled/refunded and cannot be downloaded.');
+      return;
+    }
+    if (isWaitingList) {
+      alert('This pass is on the Waiting List awaiting administrative review of accommodation bandwidth.');
+      return;
+    }
+    if (isPendingApproval) {
+      alert('This pass is pending payment verification and cannot be downloaded.');
+      return;
+    }
+    setDownloading(true);
+    try {
+      const pngUrl = await buildPassCanvasDataUrl();
+      if (!pngUrl) return;
       const a = document.createElement('a');
       a.href = pngUrl;
-      a.download = `Camp-Pass-${displayToken}-${reg.participant_name.replace(/\s+/g, '_')}.png`;
+      a.download = activeTab === 'delegate_pass'
+        ? `${campTitle.replace(/\s+/g, '-')}-Official-Delegate-Pass-${displayToken}.png`
+        : `Camp-Pass-${displayToken}-${reg.participant_name.replace(/\s+/g, '_')}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -970,6 +980,21 @@ export default function CampPrasadamCard({
                         </span>
                       )}
                     </span>
+                  </div>
+                  <div className="flex items-baseline gap-1">
+                    <span className="font-bold text-slate-500 uppercase text-[7.5px] sm:text-[8px]">STAY:</span>
+                    {allotment ? (
+                      <span className="font-extrabold text-teal-800 truncate">
+                        {allotment.venue_name} &bull; {allotment.unit_name}
+                        {allotment.floor ? ` (${allotment.floor})` : ''}
+                      </span>
+                    ) : (String(reg.accommodation || '').trim().toLowerCase() === 'yes' || String(reg.accommodation || '').trim().toLowerCase().includes('cv')) ? (
+                      <span className="font-bold text-amber-700 truncate">Not yet allocated</span>
+                    ) : (
+                      <span className="font-bold text-slate-700 truncate">
+                        Outside Accommodation{reg.hotel_name ? ` (${reg.hotel_name})` : ''}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1250,9 +1275,44 @@ export default function CampPrasadamCard({
               <div className="flex justify-between">
                 <span className="text-gray-500">Accommodation:</span>
                 <span className="font-medium text-gray-800">
-                  {reg.accommodation === 'Yes' ? 'Provided (Included)' : 'Day Scholar'}
+                  {allotment
+                    ? 'Allotted (See Below)'
+                    : (String(reg.accommodation || '').trim().toLowerCase() === 'yes' || String(reg.accommodation || '').trim().toLowerCase().includes('cv'))
+                    ? 'Not yet allocated'
+                    : `Outside Accommodation${reg.hotel_name ? ` (${reg.hotel_name})` : ''}`}
                 </span>
               </div>
+              {allotment && (
+                <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200/80 space-y-1 text-left">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-teal-800">
+                    Allotted Accommodation
+                  </div>
+                  <div className="text-xs font-extrabold text-slate-900">
+                    {allotment.venue_name} &bull; {allotment.unit_name}
+                    {allotment.floor ? ` (${allotment.floor})` : ''}
+                  </div>
+                  {allotment.location_address && (
+                    <div className="text-[10.5px] text-slate-600">{allotment.location_address}</div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
+                    {allotment.contact_phone && (
+                      <span className="font-semibold text-teal-900">
+                        Contact: {allotment.contact_name ? `${allotment.contact_name} · ` : ''}{allotment.contact_phone}
+                      </span>
+                    )}
+                    {allotment.map_url && (
+                      <a
+                        href={allotment.map_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 font-bold text-teal-700 underline"
+                      >
+                        View Map <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-gray-500">Payment Status:</span>
                 <span className="font-bold text-emerald-700 uppercase">{reg.payment_status}</span>

@@ -11,6 +11,7 @@ import {
 import * as XLSX from 'xlsx';
 import { Camp, CampRegistration } from '@/types';
 import { formatParticipantMealDate } from '@/lib/camp-cost';
+import CampAccommodationAllotmentBoard from './CampAccommodationAllotmentBoard';
 
 interface CampAccommodationTabProps {
   campId: string;
@@ -40,6 +41,7 @@ export default function CampAccommodationTab({
   onRefresh
 }: CampAccommodationTabProps) {
   // Filters & State
+  const [accTabMode, setAccTabMode] = useState<'overview' | 'allotment'>('overview');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDate, setSelectedDate] = useState<string>('all');
   const [stayCategoryFilter, setStayCategoryFilter] = useState<'all' | StayCategory>('all');
@@ -481,6 +483,34 @@ export default function CampAccommodationTab({
 
   return (
     <div className="space-y-4 sm:space-y-6 animate-in fade-in duration-200">
+      {/* Mode Switcher: Overview vs Dynamic Room & Center Allotment */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 w-fit shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setAccTabMode('overview')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+            accTabMode === 'overview' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Bed className="w-3.5 h-3.5" />
+          <span>Occupancy &amp; Overview</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAccTabMode('allotment')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+            accTabMode === 'allotment' ? 'bg-teal-800 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          <span>Room &amp; Center Allotment</span>
+        </button>
+      </div>
+
+      {accTabMode === 'allotment' ? (
+        <CampAccommodationAllotmentBoard campId={campId} registrations={registrations} />
+      ) : (
+        <>
       {/* Top Banner: Title & Primary Actions */}
       <div className="p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border border-amber-300/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-start sm:items-center gap-3">
@@ -1306,6 +1336,8 @@ export default function CampAccommodationTab({
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
