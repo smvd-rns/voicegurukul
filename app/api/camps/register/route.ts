@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
 import { CampRegistration, Camp, CenterIdtCode } from '@/types';
-import { calculateDynamicCampCost } from '@/lib/camp-cost';
+import { calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import bcrypt from 'bcryptjs';
@@ -251,10 +251,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 2.5 Recalculate true cost on the server to prevent client-side price tampering
-    const isLate = Boolean(
-      (Number(camp.late_fee) > 0 && camp.late_fee_start_date && now >= new Date(camp.late_fee_start_date)) ||
-      (camp.late_fee_config?.enabled && camp.late_fee_config?.start_date && now >= new Date(camp.late_fee_config.start_date))
-    );
+    const isLate = isCampLateFeeActive(camp, now);
 
     let serverBaseTotal = 0;
     const computedEntryCosts = entries.map((entry: any) => {

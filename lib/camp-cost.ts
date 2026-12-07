@@ -724,3 +724,56 @@ export function checkCurrentMealEligibility(
       : `Devotee's pass does NOT include ${currentSlot} on ${todayCol.label}.`,
   };
 }
+
+/**
+ * Parses a date or naive datetime string as IST (+05:30) rather than UTC.
+ * If the string already includes a timezone offset (Z or +/-HH:MM), it is respected.
+ */
+export function parseISTDate(dateInput: string | Date | null | undefined): Date | null {
+  if (!dateInput) return null;
+  if (dateInput instanceof Date) return isNaN(dateInput.getTime()) ? null : dateInput;
+  const trimmed = String(dateInput).trim();
+  if (!trimmed) return null;
+
+  // Date-only: YYYY-MM-DD -> midnight IST
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const d = new Date(`${trimmed}T00:00:00+05:30`);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // Naive datetime without timezone (e.g. YYYY-MM-DDTHH:mm or YYYY-MM-DD HH:mm:ss) -> IST
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed)) {
+    const normalized = trimmed.replace(' ', 'T');
+    const withSeconds = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)
+      ? `${normalized}:00`
+      : normalized;
+    const d = new Date(`${withSeconds}+05:30`);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  const d = new Date(trimmed);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Returns true if the camp's late fee is active at `now`, interpreting date-only
+ * or timezone-naive start dates in IST (+05:30).
+ */
+export function isCampLateFeeActive(
+  camp: {
+    late_fee?: number | string | null;
+    late_fee_start_date?: string | null;
+    late_fee_config?: { enabled?: boolean; start_date?: string | null } | null;
+  },
+  now: Date = new Date()
+): boolean {
+  const legacyStart = parseISTDate(camp.late_fee_start_date);
+  if (Number(camp.late_fee) > 0 && legacyStart && now >= legacyStart) {
+    return true;
+  }
+  const configStart = parseISTDate(camp.late_fee_config?.start_date);
+  if (camp.late_fee_config?.enabled && configStart && now >= configStart) {
+    return true;
+  }
+  return false;
+}

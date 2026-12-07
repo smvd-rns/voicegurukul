@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
-import { calculateDynamicCampCost } from '@/lib/camp-cost';
+import { calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
@@ -188,10 +188,7 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    const isLate = Boolean(
-      (Number(camp.late_fee) > 0 && camp.late_fee_start_date && now >= new Date(camp.late_fee_start_date)) ||
-      (camp.late_fee_config?.enabled && camp.late_fee_config?.start_date && now >= new Date(camp.late_fee_config.start_date))
-    );
+    const isLate = isCampLateFeeActive(camp, now);
 
     let serverBaseTotal = 0;
     for (const entry of entriesList) {

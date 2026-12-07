@@ -21,7 +21,7 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
 import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRoleWaiver, CampRefundRequest } from '@/types';
-import { calculateDynamicCampCost, CalculatedCostResult } from '@/lib/camp-cost';
+import { calculateDynamicCampCost, CalculatedCostResult, isCampLateFeeActive, parseISTDate } from '@/lib/camp-cost';
 import { lookupCampRegistrationsAction, submitCampRefundRequestAction, cancelPendingIdtRegistrationAction, getCenterDevoteesForCampRegistrationAction, getUserCampRegistrationsAction, validateCampCouponAction, getCampAccommodationCapacityStatusAction, checkDevoteePendingPaymentAction } from '@/app/dashboard/admin/camps/actions';
 import PhoneInputWithCountry from '@/components/ui/PhoneInputWithCountry';
 import { validatePhoneNumber } from '@/lib/utils/phone-validation';
@@ -1011,11 +1011,7 @@ useEffect(() => {
   if (!camp) return;
 
   if (formData.firstMealDate && formData.lastMealDate) {
-    const isLate = Boolean(
-      Number(camp.late_fee) > 0 &&
-      camp.late_fee_start_date &&
-      new Date() >= new Date(camp.late_fee_start_date)
-    );
+    const isLate = isCampLateFeeActive(camp);
 
     const calc = calculateDynamicCampCost(
       camp,
@@ -2055,17 +2051,13 @@ const isDeadlinePassed = Boolean(camp.registration_deadline && now > new Date(ca
 const isCampOverOrClosed = isArchived || isExplicitlyClosed || isDeadlinePassed;
 
 // Late fee active check
-const isLateFeeActive = Boolean(
-  Number(camp.late_fee) > 0 &&
-  camp.late_fee_start_date &&
-  now >= new Date(camp.late_fee_start_date)
-);
+const isLateFeeActive = isCampLateFeeActive(camp, now);
 
 const regOpenDateStr = camp.registration_start_date
   ? new Date(camp.registration_start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
   : '';
 const lateFeeStartDateStr = camp.late_fee_start_date
-  ? new Date(camp.late_fee_start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  ? (parseISTDate(camp.late_fee_start_date)?.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) ?? '')
   : '';
 const deadlineDateStr = camp.registration_deadline
   ? new Date(camp.registration_deadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
