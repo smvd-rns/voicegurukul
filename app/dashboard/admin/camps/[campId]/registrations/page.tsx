@@ -141,6 +141,13 @@ export default function CampRegistrationsAdminPage() {
   const [copiedAllPocs, setCopiedAllPocs] = useState(false);
   const [copiedPocId, setCopiedPocId] = useState<string | null>(null);
   const [pocSearchTerm, setPocSearchTerm] = useState('');
+  const [pocPage, setPocPage] = useState(1);
+  const [pocPageSize, setPocPageSize] = useState(20);
+  const [selectedPocAttendees, setSelectedPocAttendees] = useState<{
+    centerName: string;
+    pocName: string;
+    attendees: CampRegistration[];
+  } | null>(null);
   const [pocSubTab, setPocSubTab] = useState<'bulk' | 'individual'>('bulk');
 
   // IDT & ITT Batch Management State
@@ -746,6 +753,20 @@ export default function CampRegistrationsAdminPage() {
 
   // Filtered List
   const filteredRegistrations = registrations.filter((reg) => {
+    if (searchTerm.trim()) {
+      const q = searchTerm.trim().toLowerCase();
+      const matchesSearch =
+        (reg.participant_name || '').toLowerCase().includes(q) ||
+        (reg.whatsapp || '').toLowerCase().includes(q) ||
+        (reg.email || '').toLowerCase().includes(q) ||
+        (reg.counselor_name || '').toLowerCase().includes(q) ||
+        (reg.parent_temple || '').toLowerCase().includes(q) ||
+        (reg.voice_name || '').toLowerCase().includes(q) ||
+        (reg.poc_name || '').toLowerCase().includes(q) ||
+        (reg.poc_contact || '').toLowerCase().includes(q) ||
+        String(reg.id || '').toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+    }
     if (attendanceFilter === 'coming' && reg.is_cancelled) return false;
     if (attendanceFilter === 'cancelled' && !reg.is_cancelled) return false;
     if (selectedTrack !== 'all' && reg.camp_track !== selectedTrack) return false;
@@ -982,6 +1003,7 @@ export default function CampRegistrationsAdminPage() {
       pocName: string;
       pocPhone: string;
       attendeesCount: number;
+      attendees: CampRegistration[];
       updatedAt?: string;
     }>();
 
@@ -998,6 +1020,7 @@ export default function CampRegistrationsAdminPage() {
           pocName: cp.poc_name || 'Coordinator',
           pocPhone: cp.poc_phone || '',
           attendeesCount: 0,
+          attendees: [],
           updatedAt: cp.updated_at,
         });
       }
@@ -1024,7 +1047,19 @@ export default function CampRegistrationsAdminPage() {
     // 2. Route each active registration to Center/Bulk POC vs Individual Self-POC
     registrations.forEach((r) => {
       if (r.is_cancelled) return;
-      const center = (r.voice_name || r.parent_temple || 'Individual').trim();
+      const resolveDevoteeCenter = (regItem: any) => {
+        const invalid = new Set(['', 'central voice', 'none', 'null', 'undefined', 'n/a', '-']);
+        for (const c of [regItem.current_center, regItem.voice_name]) {
+          const clean = (c || '').trim();
+          if (!invalid.has(clean.toLowerCase())) return clean;
+        }
+        for (const t of [regItem.current_temple, regItem.parent_temple]) {
+          const clean = (t || '').trim();
+          if (!invalid.has(clean.toLowerCase())) return `No Center Mentioned (${clean})`;
+        }
+        return 'No Center Mentioned';
+      };
+      const center = resolveDevoteeCenter(r);
       const key = center.toLowerCase();
       const groupSize = r.group_id ? (groupCountMap.get(r.group_id) || 1) : 1;
       const pm = (r.payment_method || '').toUpperCase();
@@ -1036,7 +1071,7 @@ export default function CampRegistrationsAdminPage() {
 
       // Bulk / Managerial transfer OR center has an official POC and booking isn't a self-POC individual
       if (isTransferOrBulk || (officialCenterKeys.has(key) && !isSelfPoc)) {
-        const bulkCenter = (r.voice_name || r.parent_temple || 'Central VOICE').trim();
+        const bulkCenter = resolveDevoteeCenter(r);
         const bulkKey = bulkCenter.toLowerCase();
         if (!centerMap.has(bulkKey)) {
           centerMap.set(bulkKey, {
@@ -1045,11 +1080,13 @@ export default function CampRegistrationsAdminPage() {
             pocName: r.poc_name || 'Coordinator',
             pocPhone: r.poc_contact || '',
             attendeesCount: 0,
+            attendees: [],
             updatedAt: r.created_at,
           });
         }
         const item = centerMap.get(bulkKey)!;
         item.attendeesCount += 1;
+        item.attendees.push(r);
         if (!item.pocPhone && r.poc_contact) {
           item.pocPhone = r.poc_contact;
         }
@@ -1070,7 +1107,7 @@ export default function CampRegistrationsAdminPage() {
     });
 
     return {
-      allCampPocsCombined: Array.from(centerMap.values()).sort((a, b) => b.attendeesCount - a.attendeesCount),
+      allCampPocsCombined: Array.from(centerMap.values()).filter((c) => c.attendeesCount > 0).sort((a, b) => b.attendeesCount - a.attendeesCount),
       individualPocs: individuals.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()),
     };
   }, [campPocs, registrations]);
@@ -1208,7 +1245,18 @@ export default function CampRegistrationsAdminPage() {
           discountAmount: 0,
           pocName: r.poc_name || r.participant_name || 'Anonymous',
           pocContact: r.poc_contact || r.whatsapp || '',
-          centerName: r.voice_name || r.parent_temple || 'Central VOICE',
+          centerName: (() => {
+            const invalid = new Set(['', 'central voice', 'none', 'null', 'undefined', 'n/a', '-']);
+            for (const c of [(r as any).current_center, r.voice_name]) {
+              const clean = (c || '').trim();
+              if (!invalid.has(clean.toLowerCase())) return clean;
+            }
+            for (const t of [(r as any).current_temple, r.parent_temple]) {
+              const clean = (t || '').trim();
+              if (!invalid.has(clean.toLowerCase())) return `No Center Mentioned (${clean})`;
+            }
+            return 'No Center Mentioned';
+          })(),
           parentTemple: r.parent_temple || '',
           grossAmount: 0,
           totalAmount: 0,
@@ -3291,13 +3339,14 @@ export default function CampRegistrationsAdminPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredCampPocs.map((poc, idx) => {
+                        {filteredCampPocs.slice((pocPage - 1) * pocPageSize, pocPage * pocPageSize).map((poc, idx) => {
+                          const globalIdx = (pocPage - 1) * pocPageSize + idx;
                           const cleanPhone = (poc.pocPhone || '').replace(/[^0-9]/g, '').slice(-10);
                           const isCopied = copiedPocId === poc.id;
                           return (
                             <tr key={poc.id || idx} className="hover:bg-slate-50/80 transition-colors">
                               <td className="py-2.5 px-3 font-mono text-slate-400 text-[11px]">
-                                {idx + 1}
+                                {globalIdx + 1}
                               </td>
                               <td className="py-2.5 px-3">
                                 <span className="font-extrabold text-slate-900 block text-xs">
@@ -3327,9 +3376,18 @@ export default function CampRegistrationsAdminPage() {
                                 )}
                               </td>
                               <td className="py-2.5 px-3 text-center">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPocAttendees({
+                                    centerName: poc.centerName,
+                                    pocName: poc.pocName,
+                                    attendees: poc.attendees,
+                                  })}
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[11px] cursor-pointer transition-colors"
+                                  title="Click to view all attendee names"
+                                >
                                   {poc.attendeesCount} Devotee{poc.attendeesCount !== 1 ? 's' : ''}
-                                </span>
+                                </button>
                               </td>
                               <td className="py-2.5 px-3 text-right">
                                 <div className="inline-flex items-center gap-1.5">
@@ -3372,6 +3430,45 @@ export default function CampRegistrationsAdminPage() {
                         })}
                       </tbody>
                     </table>
+                    {filteredCampPocs.length > 0 && (
+                      <div className="px-4 py-3 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <span>
+                            Showing <span className="font-bold text-slate-900">{(pocPage - 1) * pocPageSize + 1}</span>–<span className="font-bold text-slate-900">{Math.min(pocPage * pocPageSize, filteredCampPocs.length)}</span> of <span className="font-bold text-slate-900">{filteredCampPocs.length}</span>
+                          </span>
+                          <select
+                            value={pocPageSize}
+                            onChange={(e) => { setPocPageSize(Number(e.target.value)); setPocPage(1); }}
+                            className="ml-2 px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold text-xs cursor-pointer"
+                          >
+                            {[20, 40, 60, 100].map((sz) => (
+                              <option key={sz} value={sz}>{sz} / page</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={pocPage <= 1}
+                            onClick={() => setPocPage((p) => Math.max(1, p - 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100"
+                          >
+                            Prev
+                          </button>
+                          <span className="px-2 font-semibold text-slate-700">
+                            Page {pocPage} / {Math.max(1, Math.ceil(filteredCampPocs.length / pocPageSize))}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={pocPage >= Math.ceil(filteredCampPocs.length / pocPageSize)}
+                            onClick={() => setPocPage((p) => Math.min(Math.ceil(filteredCampPocs.length / pocPageSize), p + 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3409,13 +3506,14 @@ export default function CampRegistrationsAdminPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredIndividualPocs.map((poc, idx) => {
+                        {filteredIndividualPocs.slice((pocPage - 1) * pocPageSize, pocPage * pocPageSize).map((poc, idx) => {
+                          const globalIdx = (pocPage - 1) * pocPageSize + idx;
                           const cleanPhone = (poc.pocPhone || '').replace(/[^0-9]/g, '').slice(-10);
                           const isCopied = copiedPocId === `ind_${poc.id}`;
                           return (
                             <tr key={`ind_${poc.id || idx}`} className="hover:bg-slate-50/80 transition-colors">
                               <td className="py-2.5 px-3 font-mono text-slate-400 text-[11px]">
-                                {idx + 1}
+                                {globalIdx + 1}
                               </td>
                               <td className="py-2.5 px-3 font-semibold text-slate-800">
                                 <div className="flex items-center gap-1.5">
@@ -3493,6 +3591,45 @@ export default function CampRegistrationsAdminPage() {
                         })}
                       </tbody>
                     </table>
+                    {filteredIndividualPocs.length > 0 && (
+                      <div className="px-4 py-3 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <span>
+                            Showing <span className="font-bold text-slate-900">{(pocPage - 1) * pocPageSize + 1}</span>–<span className="font-bold text-slate-900">{Math.min(pocPage * pocPageSize, filteredIndividualPocs.length)}</span> of <span className="font-bold text-slate-900">{filteredIndividualPocs.length}</span>
+                          </span>
+                          <select
+                            value={pocPageSize}
+                            onChange={(e) => { setPocPageSize(Number(e.target.value)); setPocPage(1); }}
+                            className="ml-2 px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold text-xs cursor-pointer"
+                          >
+                            {[20, 40, 60, 100].map((sz) => (
+                              <option key={sz} value={sz}>{sz} / page</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={pocPage <= 1}
+                            onClick={() => setPocPage((p) => Math.max(1, p - 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100"
+                          >
+                            Prev
+                          </button>
+                          <span className="px-2 font-semibold text-slate-700">
+                            Page {pocPage} / {Math.max(1, Math.ceil(filteredIndividualPocs.length / pocPageSize))}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={pocPage >= Math.ceil(filteredIndividualPocs.length / pocPageSize)}
+                            onClick={() => setPocPage((p) => Math.min(Math.ceil(filteredIndividualPocs.length / pocPageSize), p + 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -6368,6 +6505,61 @@ export default function CampRegistrationsAdminPage() {
           currentCamp={camp}
           onTransferSuccess={handleTransferSuccess}
         />
+      )}
+
+      {/* POC ATTENDEES LIST MODAL */}
+      {selectedPocAttendees && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedPocAttendees(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-slate-900">
+                  {selectedPocAttendees.centerName}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  POC: <span className="font-semibold text-slate-700">{selectedPocAttendees.pocName}</span> • {selectedPocAttendees.attendees.length} Devotee{selectedPocAttendees.attendees.length !== 1 ? 's' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedPocAttendees(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto divide-y divide-slate-100 p-2 sm:p-3">
+              {selectedPocAttendees.attendees.map((att, i) => (
+                <div
+                  key={att.id || i}
+                  className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-slate-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-[11px] font-mono text-slate-400 w-5 shrink-0">{i + 1}.</span>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        {att.participant_name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {att.whatsapp || 'No phone'} • {att.camp_track}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 shrink-0">
+                    {att.payment_method}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
