@@ -574,20 +574,68 @@ export async function POST(req: NextRequest) {
     }
 
     if (orFilters && Array.isArray(orFilters)) {
+      const splitOrClause = (clause: string): string[] => {
+        const parts: string[] = [];
+        let current = '';
+        let inQuotes = false;
+        let parenDepth = 0;
+
+        for (let i = 0; i < clause.length; i++) {
+          const ch = clause[i];
+          if (ch === '\\' && inQuotes && i + 1 < clause.length) {
+            current += ch + clause[i + 1];
+            i++;
+            continue;
+          }
+          if (ch === '"') {
+            inQuotes = !inQuotes;
+            current += ch;
+            continue;
+          }
+          if (!inQuotes) {
+            if (ch === '(') parenDepth++;
+            else if (ch === ')' && parenDepth > 0) parenDepth--;
+            else if (ch === ',' && parenDepth === 0) {
+              if (current.trim()) parts.push(current.trim());
+              current = '';
+              continue;
+            }
+          }
+          current += ch;
+        }
+        if (current.trim()) parts.push(current.trim());
+        return parts;
+      };
+
+      const unquoteOrValue = (raw: string): string => {
+        const trimmed = raw.trim();
+        if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+          return trimmed
+            .slice(1, -1)
+            .replace(/\\"/g, '"')
+            .replace(/\\\\/g, '\\');
+        }
+        return trimmed;
+      };
+
       orFilters.forEach((clause: string) => {
-        const parts = clause.split(',');
+        const parts = splitOrClause(clause);
         const partsClauses = parts.map(part => {
           const subParts = part.split('.');
           const col = parseCol(subParts[0]);
           if (!col) return '1=0';
           const op = subParts[1];
-          const val = subParts.slice(2).join('.');
+          const rawVal = subParts.slice(2).join('.');
 
           if (op === 'eq') {
-            params.push(val);
+            params.push(unquoteOrValue(rawVal));
             return `${col} = $${paramCounter++}`;
+          } else if (op === 'ilike') {
+            params.push(unquoteOrValue(rawVal));
+            return `${col} ILIKE $${paramCounter++}`;
           } else if (op === 'in') {
-            const cleanVal = val.replace(/^\(|\)$/g, '').split(',');
+            const inner = rawVal.replace(/^\(|\)$/g, '');
+            const cleanVal = splitOrClause(inner).map(unquoteOrValue);
             params.push(cleanVal);
             return `${col} = ANY($${paramCounter++})`;
           }

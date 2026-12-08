@@ -336,12 +336,12 @@ export default function ProjectManagerDashboard() {
         : 'approvals'
     );
 
-    // Sync activeTab with URL for back button support
+    // Sync activeTab with URL only when tabParam changes (e.g. browser Back/Forward)
     useEffect(() => {
-        if (tabParam && tabParam !== activeTab && ['approvals', 'user-management', 'registrations', 'service-team', 'camp-registrations'].includes(tabParam)) {
+        if (tabParam && ['approvals', 'user-management', 'registrations', 'service-team', 'camp-registrations'].includes(tabParam)) {
             setActiveTab(tabParam as any);
         }
-    }, [tabParam, activeTab]);
+    }, [tabParam]);
 
     const handleTabChange = (tab: 'approvals' | 'user-management' | 'registrations' | 'service-team' | 'camp-registrations') => {
         setActiveTab(tab);

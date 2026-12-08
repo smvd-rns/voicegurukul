@@ -32,15 +32,15 @@ export default function ProgressPage() {
   const [showCustomRange, setShowCustomRange] = useState(false);
   const [currentPage, setCurrentPage] = useState(pageParam);
 
-  // Sync state with URL for back button support
+  // Sync state with URL only when URL params change (e.g. browser Back/Forward)
   useEffect(() => {
-    if (rangeParam && rangeParam !== timeRange) {
+    if (rangeParam) {
       setTimeRange(rangeParam as any);
     }
-    if (pageParam && pageParam !== currentPage) {
+    if (pageParam) {
       setCurrentPage(pageParam);
     }
-  }, [rangeParam, pageParam, timeRange, currentPage]);
+  }, [rangeParam, pageParam]);
 
   const updateUrl = (newRange?: string, newPage?: number) => {
     const params = new URLSearchParams(searchParams?.toString() || '');

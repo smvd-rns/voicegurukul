@@ -261,12 +261,12 @@ export default function ManagingDirectorDashboard() {
         : 'centers'
     );
 
-    // Sync activeTab with URL for back button support
+    // Sync activeTab with URL only when tabParam changes (e.g. browser Back/Forward)
     useEffect(() => {
-        if (tabParam && tabParam !== activeTab && ['approvals', 'user-management', 'registrations', 'service-team', 'center-management', 'sadhana-report'].includes(tabParam)) {
+        if (tabParam && ['centers', 'user-management', 'approvals', 'registrations'].includes(tabParam)) {
             setActiveTab(tabParam as any);
         }
-    }, [tabParam, activeTab]);
+    }, [tabParam]);
 
     const handleTabChange = (tab: 'centers' | 'user-management' | 'approvals' | 'registrations') => {
         setActiveTab(tab);
