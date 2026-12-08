@@ -99,6 +99,8 @@ export default function CampRegistrationsAdminPage() {
   const [selectedTrack, setSelectedTrack] = useState<string>('all');
   const [selectedPayment, setSelectedPayment] = useState<string>('all');
   const [selectedRole, setSelectedRole] = useState<string>('all');
+  const [selectedTemple, setSelectedTemple] = useState<string>('all');
+  const [selectedCenter, setSelectedCenter] = useState<string>('all');
   const [attendanceFilter, setAttendanceFilter] = useState<'all' | 'coming' | 'cancelled'>('all');
 
   // Pagination State
@@ -523,7 +525,7 @@ export default function CampRegistrationsAdminPage() {
   // Reset pagination on filter or search change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedTrack, selectedPayment, selectedRole, attendanceFilter, pageSize]);
+  }, [searchTerm, selectedTrack, selectedPayment, selectedRole, selectedTemple, selectedCenter, attendanceFilter, pageSize]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -670,10 +672,42 @@ export default function CampRegistrationsAdminPage() {
     return counts;
   }, [registrations]);
 
-  // Attendance base (matches track, role, and payment filters so coming/cancelled counts are accurate)
+  // Distinct Temples & Centers with counts
+  const templeCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    registrations.forEach((r) => {
+      const t = (r.parent_temple || '').trim();
+      if (t) counts[t] = (counts[t] || 0) + 1;
+    });
+    return counts;
+  }, [registrations]);
+
+  const allDistinctTemples = useMemo(() => {
+    return Object.keys(templeCounts).sort((a, b) => a.localeCompare(b));
+  }, [templeCounts]);
+
+  const centerCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    registrations.forEach((r) => {
+      if (selectedTemple !== 'all' && (r.parent_temple || '').trim().toLowerCase() !== selectedTemple.trim().toLowerCase()) {
+        return;
+      }
+      const c = (r.voice_name || '').trim();
+      if (c) counts[c] = (counts[c] || 0) + 1;
+    });
+    return counts;
+  }, [registrations, selectedTemple]);
+
+  const allDistinctCenters = useMemo(() => {
+    return Object.keys(centerCounts).sort((a, b) => a.localeCompare(b));
+  }, [centerCounts]);
+
+  // Attendance base (matches track, role, temple, center, and payment filters so coming/cancelled counts are accurate)
   const attendanceBaseRegistrations = useMemo(() => {
     return registrations.filter((reg) => {
       if (selectedTrack !== 'all' && reg.camp_track !== selectedTrack) return false;
+      if (selectedTemple !== 'all' && (reg.parent_temple || '').trim().toLowerCase() !== selectedTemple.trim().toLowerCase()) return false;
+      if (selectedCenter !== 'all' && (reg.voice_name || '').trim().toLowerCase() !== selectedCenter.trim().toLowerCase()) return false;
       if (selectedRole !== 'all') {
         const regRole = (reg.participant_type || (reg as any).participantType || 'Camp Participant').trim().toLowerCase();
         if (regRole !== selectedRole.trim().toLowerCase()) return false;
@@ -693,7 +727,7 @@ export default function CampRegistrationsAdminPage() {
       }
       return true;
     });
-  }, [registrations, selectedTrack, selectedRole, selectedPayment]);
+  }, [registrations, selectedTrack, selectedRole, selectedTemple, selectedCenter, selectedPayment]);
 
   const comingCount = useMemo(() => {
     return attendanceBaseRegistrations.filter(r => !r.is_cancelled).length;
@@ -710,6 +744,8 @@ export default function CampRegistrationsAdminPage() {
       if (attendanceFilter === 'coming' && reg.is_cancelled) return false;
       if (attendanceFilter === 'cancelled' && !reg.is_cancelled) return false;
       if (selectedTrack !== 'all' && reg.camp_track !== selectedTrack) return false;
+      if (selectedTemple !== 'all' && (reg.parent_temple || '').trim().toLowerCase() !== selectedTemple.trim().toLowerCase()) return false;
+      if (selectedCenter !== 'all' && (reg.voice_name || '').trim().toLowerCase() !== selectedCenter.trim().toLowerCase()) return false;
       if (selectedPayment !== 'all') {
         if (selectedPayment === 'WAITING_LIST') {
           if (!reg.is_waiting_list || reg.waiting_list_approved_at) return false;
@@ -725,7 +761,7 @@ export default function CampRegistrationsAdminPage() {
       }
       return true;
     });
-  }, [registrations, selectedTrack, selectedPayment, attendanceFilter]);
+  }, [registrations, selectedTrack, selectedTemple, selectedCenter, selectedPayment, attendanceFilter]);
 
   // Role counts within the active filter scope (e.g. within selected track "Nistha")
   const roleCounts = useMemo(() => {
@@ -770,6 +806,8 @@ export default function CampRegistrationsAdminPage() {
     if (attendanceFilter === 'coming' && reg.is_cancelled) return false;
     if (attendanceFilter === 'cancelled' && !reg.is_cancelled) return false;
     if (selectedTrack !== 'all' && reg.camp_track !== selectedTrack) return false;
+    if (selectedTemple !== 'all' && (reg.parent_temple || '').trim().toLowerCase() !== selectedTemple.trim().toLowerCase()) return false;
+    if (selectedCenter !== 'all' && (reg.voice_name || '').trim().toLowerCase() !== selectedCenter.trim().toLowerCase()) return false;
     if (selectedRole !== 'all') {
       const regRole = (reg.participant_type || (reg as any).participantType || 'Camp Participant').trim().toLowerCase();
       if (regRole !== selectedRole.trim().toLowerCase()) return false;
@@ -832,6 +870,8 @@ export default function CampRegistrationsAdminPage() {
     attendanceFilter !== 'all' ||
     selectedTrack !== 'all' ||
     selectedRole !== 'all' ||
+    selectedTemple !== 'all' ||
+    selectedCenter !== 'all' ||
     selectedPayment !== 'all' ||
     searchTerm.trim().length > 0
   );
@@ -2095,8 +2135,8 @@ export default function CampRegistrationsAdminPage() {
             )}
 
             {/* Filters & Search Bar: Sleek & Compact */}
-            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col md:flex-row gap-2 items-stretch md:items-center justify-between">
-              <form onSubmit={handleSearchSubmit} className="relative flex-1 w-full">
+            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row gap-2 items-stretch lg:items-center justify-between">
+              <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[200px] w-full">
                 <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -2107,7 +2147,7 @@ export default function CampRegistrationsAdminPage() {
                 />
               </form>
 
-              <div className="grid grid-cols-2 md:flex md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2 w-full md:w-auto">
+              <div className="grid grid-cols-2 md:flex md:flex-wrap lg:flex-nowrap items-stretch md:items-center gap-1.5 sm:gap-2 w-full lg:w-auto">
                 {/* Attendance Status Filter (Coming for Camp vs Cancelled) */}
                 <select
                   value={attendanceFilter}
@@ -2117,6 +2157,35 @@ export default function CampRegistrationsAdminPage() {
                   <option value="all">All ({attendanceBaseRegistrations.length})</option>
                   <option value="coming">🟢 Coming ({comingCount})</option>
                   <option value="cancelled">🔴 Cancelled ({cancelledCount})</option>
+                </select>
+
+                <select
+                  value={selectedTemple}
+                  onChange={(e) => {
+                    setSelectedTemple(e.target.value);
+                    setSelectedCenter('all');
+                  }}
+                  className="w-full md:w-auto md:max-w-[165px] px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All Temples ({allDistinctTemples.length})</option>
+                  {allDistinctTemples.map((temple) => (
+                    <option key={temple} value={temple}>
+                      {temple} ({templeCounts[temple] || 0})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedCenter}
+                  onChange={(e) => setSelectedCenter(e.target.value)}
+                  className="w-full md:w-auto md:max-w-[175px] px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                >
+                  <option value="all">All Centers ({allDistinctCenters.length})</option>
+                  {allDistinctCenters.map((center) => (
+                    <option key={center} value={center}>
+                      {center} ({centerCounts[center] || 0})
+                    </option>
+                  ))}
                 </select>
 
                 <select
