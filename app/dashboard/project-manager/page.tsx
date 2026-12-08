@@ -753,7 +753,9 @@ export default function ProjectManagerDashboard() {
 
                 if (assignedTempleNames.length > 0) {
                     // Restrict strictly to centers under the user's assigned temple(s) OR where directly assigned in service team
-                    const templeFilters = assignedTempleNames.map((t: string) => `temple_name.eq.${t}`).join(',');
+                    const templeFilters = assignedTempleNames
+                        .map((t: string) => `temple_name.eq."${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+                        .join(',');
                     const combinedFilter = `${templeFilters},${directCenterFilter}`;
                     const res = await centersQuery.or(combinedFilter);
                     data = res.data;

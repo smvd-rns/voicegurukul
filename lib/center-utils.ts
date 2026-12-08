@@ -75,17 +75,21 @@ export function buildCenterMatchQuery(centerName: string | undefined | null): st
   aliases.forEach((alias) => {
     const val = alias.trim();
     if (!val) return;
+    // Quote value for PostgREST .or() so commas, parentheses, etc. in center names
+    // (e.g. "Shantipur CHOICE, Juhu" or "Giri Govardhan Dham (GGD)") do not break filter parsing.
+    const escaped = val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const quoted = `"${escaped}"`;
     parts.push(
-      `current_center.eq.${val}`,
-      `center.eq.${val}`,
-      `parent_center.eq.${val}`,
-      `other_parent_center.eq.${val}`,
-      `hierarchy->>currentCenter.eq.${val}`,
-      `hierarchy->>center.eq.${val}`,
-      `hierarchy->>parentCenter.eq.${val}`,
-      `hierarchy->>otherParentCenter.eq.${val}`,
-      `hierarchy->currentCenter->>name.eq.${val}`,
-      `hierarchy->parentCenter->>name.eq.${val}`
+      `current_center.eq.${quoted}`,
+      `center.eq.${quoted}`,
+      `parent_center.eq.${quoted}`,
+      `other_parent_center.eq.${quoted}`,
+      `hierarchy->>currentCenter.eq.${quoted}`,
+      `hierarchy->>center.eq.${quoted}`,
+      `hierarchy->>parentCenter.eq.${quoted}`,
+      `hierarchy->>otherParentCenter.eq.${quoted}`,
+      `hierarchy->currentCenter->>name.eq.${quoted}`,
+      `hierarchy->parentCenter->>name.eq.${quoted}`
     );
   });
 
