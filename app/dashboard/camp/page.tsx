@@ -706,12 +706,25 @@ function CampDashboardContent() {
         callerUserId: userData?.id || user?.id,
       });
       if (res.success && res.registrations) {
+        const campConfigs = (res as any).campConfigs || {};
         const seen = new Set<string>();
-        const unique = res.registrations.filter((r: any) => {
-          if (seen.has(r.id)) return false;
-          seen.add(r.id);
-          return true;
-        });
+        const unique = res.registrations
+          .filter((r: any) => {
+            if (seen.has(r.id)) return false;
+            seen.add(r.id);
+            return true;
+          })
+          .map((r: any) => {
+            const cfg = campConfigs[r.camp_id];
+            return cfg
+              ? {
+                  ...r,
+                  camp_refund_config: r.camp_refund_config ?? cfg.refund_config,
+                  camp_payment_config: r.camp_payment_config ?? cfg.payment_config,
+                  camp_meal_pricing: r.camp_meal_pricing ?? cfg.meal_pricing,
+                }
+              : r;
+          });
         setUserRegistrations(unique);
         setUserRefunds(res.refundRequests || []);
         setPendingGatewayPayments((res as any).pendingGatewayPayments || []);
@@ -765,12 +778,13 @@ function CampDashboardContent() {
     fetchActiveCamps();
   }, [campParam, userData?.id, user?.id]);
 
+  const authUserId = userData?.id || user?.id;
   useEffect(() => {
-    if (user || userData) {
+    if (authUserId) {
       fetchUserRegistrations();
       fetchAllocatedCamps();
     }
-  }, [user, userData]);
+  }, [authUserId]);
 
   // Synchronize attendee pre-filled age & devotee details when userData loads
   useEffect(() => {

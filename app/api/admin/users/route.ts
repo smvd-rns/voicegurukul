@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
           d.camp_nishtha, d.camp_ftec, d.camp_ashraya, d.camp_mtec, d.camp_sharanagati, d.camp_idc,
           d.camp_bhakti_shastri, d.camp_positive_thinker, d.camp_self_manager, d.camp_proactive_leader
         FROM users u
-        LEFT JOIN user_profile_details d ON d.user_id = u.id
+        LEFT JOIN user_profile_details d ON d.user_id::text = u.id::text
         ORDER BY u.created_at DESC
       `),
       query(`
@@ -72,7 +72,7 @@ export async function GET(req: NextRequest) {
         ORDER BY state, city, name
       `),
       query(`
-        SELECT id, name, email, mobile, city, ashram, role, is_verified, current_temple, parent_temple 
+        SELECT id, name, email, mobile, city, ashram, is_verified, current_temple, parent_temple 
         FROM counselors 
         WHERE is_verified = true 
         ORDER BY name

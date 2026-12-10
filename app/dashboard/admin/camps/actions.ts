@@ -8,7 +8,7 @@ import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferReje
 import { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { Camp, CampRegistration, CampRefundRequest, CampAuditTransaction, CampAdminAllocation } from '@/types';
-import { buildMealMatrix, sortMealDays, parseMealDayToIso } from '@/lib/camp-cost';
+import { buildMealMatrix, sortMealDays, parseMealDayToIso, calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
 import { revalidatePath } from 'next/cache';
 import { autoCompleteCampOrderRegistration } from '@/lib/camps/auto-register';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
@@ -2916,6 +2916,24 @@ export async function reconcileAndCreateCampBookingAction(params: {
       const pAge = entry.age ? Number(entry.age) : null;
       const pMarriedYear = entry.married_since_year ? Number(entry.married_since_year) : null;
 
+      const isLate = isCampLateFeeActive(camp);
+      const entryLateFee =
+        entry.late_fee !== undefined && entry.late_fee !== null
+          ? Number(entry.late_fee) || 0
+          : entry.lateFee !== undefined && entry.lateFee !== null
+            ? Number(entry.lateFee) || 0
+            : Number(entry.entry_cost || 0) > 0 && Number(entry.total_cost || 0) > Number(entry.entry_cost || 0)
+              ? Number(entry.total_cost) - Number(entry.entry_cost)
+              : calculateDynamicCampCost(camp, {
+                  firstMealDate: pFirstMealDate,
+                  firstMealType: pFirstMealType,
+                  lastMealDate: pLastMealDate,
+                  lastMealType: pLastMealType,
+                  accommodation: pAcc,
+                  participantType: pType,
+                  campTrack: pTrack,
+                }, isLate).lateFee;
+
       const insertSql = `
         INSERT INTO camp_registrations (
           camp_id, group_id, poc_name, poc_contact, email,
@@ -2924,7 +2942,7 @@ export async function reconcileAndCreateCampBookingAction(params: {
           gender, age, married_since_year, camp_track, participant_type,
           first_meal_date, first_meal_type, last_meal_date, last_meal_type,
           dinner_type, accommodation,
-          meal_cost, acc_cost, ac_cost, entry_cost, total_cost,
+          meal_cost, acc_cost, ac_cost, late_fee, entry_cost, total_cost,
           payment_method, payment_status, payment_id, order_id,
           verified_at, verified_by
         ) VALUES (
@@ -2934,9 +2952,9 @@ export async function reconcileAndCreateCampBookingAction(params: {
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21,
           $22, $23,
-          $24, $25, $26, $27, $28,
-          'RAZORPAY', 'completed', $29, $30,
-          NOW(), $31
+          $24, $25, $26, $27, $28, $29,
+          'RAZORPAY', 'completed', $30, $31,
+          NOW(), $32
         ) RETURNING *
       `;
 
@@ -2967,6 +2985,7 @@ export async function reconcileAndCreateCampBookingAction(params: {
         Number(entry.meal_cost || 0),
         Number(entry.acc_cost || 0),
         Number(entry.ac_cost || 0),
+        entryLateFee,
         Number(entry.entry_cost || 0),
         Number(entry.total_cost || unitCost || 0),
         paymentId,
@@ -3568,8 +3587,24 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
         SELECT id, ROW_NUMBER() OVER (PARTITION BY camp_id ORDER BY created_at ASC) AS serial_no
         FROM camp_registrations
       ),
+      users_by_email AS (
+        SELECT DISTINCT ON (LOWER(email))
+          LOWER(email) AS norm_email,
+          current_center, center, other_center, current_temple, parent_temple, hierarchy
+        FROM users
+        WHERE email IS NOT NULL AND email <> ''
+        ORDER BY LOWER(email), created_at DESC
+      ),
+      users_by_phone AS (
+        SELECT DISTINCT ON (RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10))
+          RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) AS norm_phone,
+          current_center, center, other_center, current_temple, parent_temple, hierarchy
+        FROM users
+        WHERE phone IS NOT NULL AND phone <> ''
+        ORDER BY RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10), created_at DESC
+      ),
       unique_regs AS (
-        SELECT DISTINCT ON (r.id)
+        SELECT
           r.*,
           cs.serial_no,
           c.title AS camp_title,
@@ -3577,24 +3612,15 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
           c.venue AS camp_venue,
           c.start_date AS camp_start_date,
           c.end_date AS camp_end_date,
-          c.refund_config AS camp_refund_config,
-          c.payment_config AS camp_payment_config,
-          c.meal_pricing AS camp_meal_pricing,
-          c.tracks AS camp_tracks,
-          u.current_center AS user_current_center,
-          u.center AS user_center,
-          u.other_center AS user_other_center,
-          u.hierarchy AS user_hierarchy
+          COALESCE(ue.current_center, up.current_center) AS user_current_center,
+          COALESCE(ue.center, up.center) AS user_center,
+          COALESCE(ue.other_center, up.other_center) AS user_other_center,
+          COALESCE(ue.hierarchy, up.hierarchy) AS user_hierarchy
         FROM camp_registrations r
         JOIN camp_serials cs ON cs.id = r.id
         JOIN camps c ON c.id = r.camp_id
-        LEFT JOIN LATERAL (
-          SELECT current_center, center, other_center, current_temple, parent_temple, hierarchy
-          FROM users
-          WHERE (r.email <> '' AND LOWER(email) = LOWER(r.email))
-             OR (r.whatsapp <> '' AND phone IS NOT NULL AND phone <> '' AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(r.whatsapp, '[^0-9]', '', 'g'), 10))
-          LIMIT 1
-        ) u ON TRUE
+        LEFT JOIN users_by_email ue ON r.email IS NOT NULL AND r.email <> '' AND ue.norm_email = LOWER(r.email)
+        LEFT JOIN users_by_phone up ON r.whatsapp IS NOT NULL AND r.whatsapp <> '' AND up.norm_phone = RIGHT(REGEXP_REPLACE(r.whatsapp, '[^0-9]', '', 'g'), 10)
         WHERE (
           ($1 <> '' AND LOWER(r.email) = $1) OR
           ($2 <> '' AND (
@@ -3616,12 +3642,12 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
       if (lowerTemples.length > 0) {
         params.push(lowerTemples);
         const pIdx = params.length;
-        conditions.push(`LOWER(r.parent_temple) = ANY($${pIdx}) OR LOWER(r.current_temple) = ANY($${pIdx}) OR LOWER(u.current_temple) = ANY($${pIdx}) OR LOWER(u.parent_temple) = ANY($${pIdx})`);
+        conditions.push(`LOWER(r.parent_temple) = ANY($${pIdx}) OR LOWER(r.current_temple) = ANY($${pIdx}) OR LOWER(COALESCE(ue.current_temple, up.current_temple)) = ANY($${pIdx}) OR LOWER(COALESCE(ue.parent_temple, up.parent_temple)) = ANY($${pIdx})`);
       }
       if (lowerCenters.length > 0) {
         params.push(lowerCenters);
         const pIdx = params.length;
-        conditions.push(`LOWER(r.voice_name) = ANY($${pIdx}) OR LOWER(r.current_center) = ANY($${pIdx}) OR LOWER(u.current_center) = ANY($${pIdx}) OR LOWER(u.center) = ANY($${pIdx}) OR LOWER(u.other_center) = ANY($${pIdx})`);
+        conditions.push(`LOWER(r.voice_name) = ANY($${pIdx}) OR LOWER(r.current_center) = ANY($${pIdx}) OR LOWER(COALESCE(ue.current_center, up.current_center)) = ANY($${pIdx}) OR LOWER(COALESCE(ue.center, up.center)) = ANY($${pIdx}) OR LOWER(COALESCE(ue.other_center, up.other_center)) = ANY($${pIdx})`);
       }
 
       if (conditions.length > 0) {
@@ -3638,9 +3664,9 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
         sql += ` OR (
           LOWER(r.voice_name) = ANY($${pIdx}) OR
           LOWER(r.current_center) = ANY($${pIdx}) OR
-          LOWER(u.current_center) = ANY($${pIdx}) OR
-          LOWER(u.center) = ANY($${pIdx}) OR
-          LOWER(u.other_center) = ANY($${pIdx})
+          LOWER(COALESCE(ue.current_center, up.current_center)) = ANY($${pIdx}) OR
+          LOWER(COALESCE(ue.center, up.center)) = ANY($${pIdx}) OR
+          LOWER(COALESCE(ue.other_center, up.other_center)) = ANY($${pIdx})
         ) `;
       }
     }
@@ -3677,6 +3703,24 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
       camp_tracks?: any[];
       is_own_registration: boolean;
     })[];
+
+    let campConfigs: Record<string, { refund_config?: any; payment_config?: any; meal_pricing?: any[] }> = {};
+    if (registrations.length > 0) {
+      const campIds = Array.from(new Set(registrations.map(r => r.camp_id).filter(Boolean)));
+      if (campIds.length > 0) {
+        const cfgRes = await query(
+          `SELECT id, refund_config, payment_config, meal_pricing FROM camps WHERE id = ANY($1)`,
+          [campIds]
+        );
+        for (const c of cfgRes.rows) {
+          campConfigs[c.id] = {
+            refund_config: c.refund_config,
+            payment_config: c.payment_config,
+            meal_pricing: c.meal_pricing,
+          };
+        }
+      }
+    }
 
     let refundRequests: CampRefundRequest[] = [];
     if (registrations.length > 0) {
@@ -3752,26 +3796,28 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
           if (keyId && keySecret) {
             const Razorpay = (await import('razorpay')).default;
             const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
-            for (const ord of recentCreatedRes.rows) {
-              try {
-                const rzpPayments = await rzp.orders.fetchPayments(ord.order_id);
-                const captured = (rzpPayments?.items || []).find((p: any) => p.status === 'captured');
-                if (captured) {
-                  // Persist payment_id on the order row so future lookups are instant
-                  await query(
-                    `UPDATE camp_payment_orders SET payment_id = $1, status = 'captured', updated_at = NOW() WHERE id = $2`,
-                    [captured.id, ord.id]
-                  );
-                  pendingGatewayPayments.push({
-                    ...ord,
-                    payment_id: captured.id,
-                    status: 'captured',
-                  });
+            await Promise.all(
+              recentCreatedRes.rows.map(async (ord: any) => {
+                try {
+                  const rzpPayments = await rzp.orders.fetchPayments(ord.order_id);
+                  const captured = (rzpPayments?.items || []).find((p: any) => p.status === 'captured');
+                  if (captured) {
+                    // Persist payment_id on the order row so future lookups are instant
+                    await query(
+                      `UPDATE camp_payment_orders SET payment_id = $1, status = 'captured', updated_at = NOW() WHERE id = $2`,
+                      [captured.id, ord.id]
+                    );
+                    pendingGatewayPayments.push({
+                      ...ord,
+                      payment_id: captured.id,
+                      status: 'captured',
+                    });
+                  }
+                } catch {
+                  // Ignore individual order lookup failures
                 }
-              } catch (rzpErr) {
-                // Ignore individual order lookup failures
-              }
-            }
+              })
+            );
           }
         }
       } catch (pErr) {
@@ -3782,6 +3828,7 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
     return {
       success: true,
       registrations,
+      campConfigs,
       refundRequests,
       pendingGatewayPayments,
       isManager: managerLoc.isManager,
@@ -4126,7 +4173,7 @@ export async function getUserAllocatedCampsAction() {
     const isSuperAdmin = roles.includes(8) || (Array.isArray(role) && role.includes('super_admin' as any));
 
     if (isSuperAdmin) {
-      const res = await query('SELECT * FROM camps WHERE status IN (\'active\', \'completed\', \'closed\') ORDER BY created_at DESC');
+      const res = await query('SELECT id, title, slug, status, start_date, end_date, venue, created_at FROM camps WHERE status IN (\'active\', \'completed\', \'closed\') ORDER BY created_at DESC');
       const camps = res.rows.map(c => ({
         ...c,
         user_role: 'super_admin',
@@ -4136,7 +4183,8 @@ export async function getUserAllocatedCampsAction() {
     }
 
     const allocRes = await query(
-      `SELECT a.permission_type, a.notes AS staff_notes, c.*
+      `SELECT a.permission_type, a.notes AS staff_notes,
+              c.id, c.title, c.slug, c.status, c.start_date, c.end_date, c.venue, c.created_at
        FROM camp_admin_allocations a
        JOIN camps c ON c.id = a.camp_id
        WHERE a.user_id = $1

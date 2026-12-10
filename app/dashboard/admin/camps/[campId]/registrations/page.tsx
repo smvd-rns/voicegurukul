@@ -2135,8 +2135,8 @@ export default function CampRegistrationsAdminPage() {
             )}
 
             {/* Filters & Search Bar: Sleek & Compact */}
-            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row gap-2 items-stretch lg:items-center justify-between">
-              <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[200px] w-full">
+            <div className="p-2 sm:p-2.5 rounded-xl bg-white border border-slate-200/80 shadow-2xs flex flex-col gap-2">
+              <form onSubmit={handleSearchSubmit} className="relative w-full">
                 <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -2147,12 +2147,12 @@ export default function CampRegistrationsAdminPage() {
                 />
               </form>
 
-              <div className="grid grid-cols-2 md:flex md:flex-wrap lg:flex-nowrap items-stretch md:items-center gap-1.5 sm:gap-2 w-full lg:w-auto">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 w-full">
                 {/* Attendance Status Filter (Coming for Camp vs Cancelled) */}
                 <select
                   value={attendanceFilter}
                   onChange={(e) => setAttendanceFilter(e.target.value as any)}
-                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All ({attendanceBaseRegistrations.length})</option>
                   <option value="coming">🟢 Coming ({comingCount})</option>
@@ -2165,7 +2165,7 @@ export default function CampRegistrationsAdminPage() {
                     setSelectedTemple(e.target.value);
                     setSelectedCenter('all');
                   }}
-                  className="w-full md:w-auto md:max-w-[165px] px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All Temples ({allDistinctTemples.length})</option>
                   {allDistinctTemples.map((temple) => (
@@ -2178,7 +2178,7 @@ export default function CampRegistrationsAdminPage() {
                 <select
                   value={selectedCenter}
                   onChange={(e) => setSelectedCenter(e.target.value)}
-                  className="w-full md:w-auto md:max-w-[175px] px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All Centers ({allDistinctCenters.length})</option>
                   {allDistinctCenters.map((center) => (
@@ -2191,7 +2191,7 @@ export default function CampRegistrationsAdminPage() {
                 <select
                   value={selectedTrack}
                   onChange={(e) => setSelectedTrack(e.target.value)}
-                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All Tracks ({registrations.length})</option>
                   {camp?.tracks?.map((t) => (
@@ -2202,7 +2202,7 @@ export default function CampRegistrationsAdminPage() {
                 <select
                   value={selectedRole}
                   onChange={(e) => setSelectedRole(e.target.value)}
-                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All Roles ({roleBaseRegistrations.length})</option>
                   {allDistinctRoles.map((role: string) => (
@@ -2215,7 +2215,7 @@ export default function CampRegistrationsAdminPage() {
                 <select
                   value={selectedPayment}
                   onChange={(e) => setSelectedPayment(e.target.value)}
-                  className="w-full md:w-auto px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
+                  className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] sm:text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all truncate"
                 >
                   <option value="all">All Payment &amp; Status</option>
                   {waitingListCount > 0 && (
@@ -2527,7 +2527,7 @@ export default function CampRegistrationsAdminPage() {
 
                             {/* Fee & Status: Sleek, compact & fully visible */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-right whitespace-nowrap">
-                              {Boolean(reg.is_waiting_list && !reg.waiting_list_approved_at) ? (
+                              {Boolean(!reg.is_cancelled && reg.is_waiting_list && !reg.waiting_list_approved_at) ? (
                                 <div className="inline-flex flex-col items-end px-2.5 py-1.5 rounded-xl bg-indigo-50/90 border border-indigo-300 shadow-2xs">
                                   <span className="text-xs font-black text-indigo-950">
                                     ₹{paidAmount.toLocaleString('en-IN')}
@@ -2564,7 +2564,7 @@ export default function CampRegistrationsAdminPage() {
                                     </button>
                                   </div>
                                 </div>
-                              ) : isProcessing ? (
+                              ) : (!reg.is_cancelled && isProcessing) ? (
                                 <div className="inline-flex flex-col items-end px-2.5 py-1 rounded-xl bg-amber-50/90 border border-amber-300 shadow-2xs">
                                   <span className="text-xs font-black text-amber-950">
                                     ₹{pendingAmount.toLocaleString('en-IN')}

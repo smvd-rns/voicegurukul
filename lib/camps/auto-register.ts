@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
 import { sendCampDevoteeWelcomeAccountEmail } from '@/lib/utils/email';
-import { calculateDynamicCampCost } from '@/lib/camp-cost';
+import { calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
 
 const UNDERPAY_TOLERANCE_PAISE = 100; // ₹1 rounding only — never allow intentional underpay
 
@@ -310,6 +310,25 @@ export async function autoCompleteCampOrderRegistration(
       const pAge = entry.age ? Number(entry.age) : null;
       const pMarriedYear = entry.married_since_year ? Number(entry.married_since_year) : null;
 
+      const orderCreatedAt = new Date(campOrder.created_at || Date.now());
+      const isLate = isCampLateFeeActive(camp, orderCreatedAt);
+      const entryLateFee =
+        entry.late_fee !== undefined && entry.late_fee !== null
+          ? Number(entry.late_fee) || 0
+          : entry.lateFee !== undefined && entry.lateFee !== null
+            ? Number(entry.lateFee) || 0
+            : Number(entry.entry_cost || 0) > 0 && Number(entry.total_cost || 0) > Number(entry.entry_cost || 0)
+              ? Number(entry.total_cost) - Number(entry.entry_cost)
+              : calculateDynamicCampCost(camp, {
+                  firstMealDate: pFirstMealDate,
+                  firstMealType: pFirstMealType,
+                  lastMealDate: pLastMealDate,
+                  lastMealType: pLastMealType,
+                  accommodation: pAcc,
+                  participantType: pType,
+                  campTrack: pTrack,
+                }, isLate).lateFee;
+
       const insertSql = `
         INSERT INTO camp_registrations (
           camp_id, group_id, poc_name, poc_contact, email,
@@ -318,7 +337,7 @@ export async function autoCompleteCampOrderRegistration(
           gender, age, married_since_year, camp_track, participant_type,
           first_meal_date, first_meal_type, last_meal_date, last_meal_type,
           dinner_type, accommodation,
-          meal_cost, acc_cost, ac_cost, entry_cost, total_cost,
+          meal_cost, acc_cost, ac_cost, late_fee, entry_cost, total_cost,
           payment_method, payment_status, payment_id, order_id,
           verified_at, verified_by
         ) VALUES (
@@ -328,8 +347,8 @@ export async function autoCompleteCampOrderRegistration(
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21,
           $22, $23,
-          $24, $25, $26, $27, $28,
-          'RAZORPAY', 'completed', $29, $30,
+          $24, $25, $26, $27, $28, $29,
+          'RAZORPAY', 'completed', $30, $31,
           NOW(), 'Razorpay Webhook Auto-Sync'
         ) RETURNING *
       `;
@@ -361,6 +380,7 @@ export async function autoCompleteCampOrderRegistration(
         Number(entry.meal_cost || 0),
         Number(entry.acc_cost || 0),
         Number(entry.ac_cost || 0),
+        entryLateFee,
         Number(entry.entry_cost || 0),
         Number(entry.total_cost || unitCost || 0),
         finalPaymentId,

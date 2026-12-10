@@ -538,9 +538,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     <p className="text-[11px] font-bold text-white truncate uppercase tracking-tight group-hover:text-amber-200 transition-colors">
                       {userData?.name}
                     </p>
-                    <p className="text-[8.5px] text-white/60 font-medium truncate uppercase">
-                      {getRoleDisplayName(getHighestRole(userData?.role || 'student'))}
-                    </p>
+                    {getHighestRole(userData?.role || 'student') !== 'student' && (
+                      <p className="text-[8.5px] text-white/60 font-medium truncate uppercase">
+                        {getRoleDisplayName(getHighestRole(userData?.role || 'student'))}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="p-1 rounded-md text-white/40 group-hover:text-amber-300 transition-colors flex-shrink-0" title="Security & Password">
@@ -637,9 +639,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <p className="text-xs font-semibold text-gray-800 leading-tight max-w-[120px] truncate">
                   {userData?.name}
                 </p>
-                <p className="text-[10px] text-gray-500 leading-tight">
-                  {getRoleDisplayName(getHighestRole(userData?.role || 'student'))}
-                </p>
+                {getHighestRole(userData?.role || 'student') !== 'student' && (
+                  <p className="text-[10px] text-gray-500 leading-tight">
+                    {getRoleDisplayName(getHighestRole(userData?.role || 'student'))}
+                  </p>
+                )}
               </div>
             </div>
 
