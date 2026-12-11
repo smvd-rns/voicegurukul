@@ -2,6 +2,7 @@
 
 import { query } from '@/lib/db';
 import { getAdminClient, getAuthUserFromCookies } from '@/lib/supabase/admin';
+import { DEFAULT_DONATION_THEME_ID, isValidDonationThemeId, type DonationThemeId } from '@/lib/donations/themes';
 
 /**
  * Helper to ensure Super Admin access for administrative donation actions.
@@ -388,6 +389,46 @@ export async function adminResetUserBehalf(targetUserId: string) {
     return { success: true };
   } catch (error: any) {
     console.error('adminResetUserBehalf error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Fetches the active donation campaign theme from app_configs.
+ */
+export async function fetchDonationTheme(): Promise<{ success: boolean; theme: DonationThemeId; error?: string }> {
+  try {
+    await verifyDonationsViewerOrAdmin();
+    const res = await query('SELECT value FROM app_configs WHERE key = $1 LIMIT 1', ['donation_theme']);
+    const raw = res.rows[0]?.value;
+    const themeKey = Array.isArray(raw) ? raw[0] : raw;
+    const theme = isValidDonationThemeId(themeKey) ? themeKey : DEFAULT_DONATION_THEME_ID;
+    return { success: true, theme };
+  } catch (error: any) {
+    console.error('fetchDonationTheme error:', error);
+    return { success: false, theme: DEFAULT_DONATION_THEME_ID, error: error.message };
+  }
+}
+
+/**
+ * Updates the active donation campaign theme in app_configs (Super Admin only).
+ */
+export async function updateDonationTheme(themeId: string): Promise<{ success: boolean; theme?: DonationThemeId; error?: string }> {
+  try {
+    await verifySuperAdmin();
+    if (!isValidDonationThemeId(themeId)) {
+      return { success: false, error: 'Invalid donation theme selected.' };
+    }
+
+    await query('DELETE FROM app_configs WHERE key = $1', ['donation_theme']);
+    await query(
+      'INSERT INTO app_configs (key, value, updated_at) VALUES ($1, $2, now())',
+      ['donation_theme', [themeId]]
+    );
+
+    return { success: true, theme: themeId };
+  } catch (error: any) {
+    console.error('updateDonationTheme error:', error);
     return { success: false, error: error.message };
   }
 }
