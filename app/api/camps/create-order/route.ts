@@ -6,6 +6,10 @@ import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
+import {
+  isCampEligibleForSpotRegistration,
+  getPendingSpotRegistrationForUser,
+} from '@/lib/camps/spot-registration';
 
 export async function POST(req: NextRequest) {
   try {
@@ -25,40 +29,65 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Valid amount is required' }, { status: 400 });
     }
 
-    // Verify camp exists and is active
+    const sessionUser = await getAuthUserFromCookies();
+
+    // Verify camp exists and is active (or open via spot registration)
     const campRes = await query('SELECT * FROM camps WHERE id = $1', [campId]);
     if (campRes.rows.length === 0) {
       return NextResponse.json({ error: 'Camp not found' }, { status: 404 });
     }
     const camp = campRes.rows[0];
-    if (camp.status !== 'active') {
-      return NextResponse.json({
-        error: `Registrations are not open for "${camp.title}" (Status: ${camp.status.toUpperCase()}). Payment cannot be accepted.`
-      }, { status: 400 });
-    }
-
     const now = new Date();
-    if (camp.registration_start_date && now < new Date(camp.registration_start_date)) {
-      return NextResponse.json({
-        error: `Registrations for "${camp.title}" open on ${new Date(camp.registration_start_date).toLocaleDateString('en-IN')}. Payment cannot be accepted.`
-      }, { status: 400 });
-    }
+    const isNormallyClosed =
+      camp.status !== 'active' ||
+      (camp.registration_start_date && now < new Date(camp.registration_start_date)) ||
+      (camp.registration_deadline && now > new Date(camp.registration_deadline));
 
-    if (camp.registration_deadline && now > new Date(camp.registration_deadline)) {
-      return NextResponse.json({
-        error: `Registrations for "${camp.title}" closed on ${new Date(camp.registration_deadline).toLocaleDateString('en-IN')}. Payment cannot be accepted.`
-      }, { status: 400 });
-    }
-
-    // --- Strict Anti-Tampering: Recompute true cost server-side ---
     const entriesList = Array.isArray(entries) && entries.length > 0 ? entries : [];
     if (entriesList.length === 0) {
       return NextResponse.json({ error: 'At least one participant entry is required to create a payment order.' }, { status: 400 });
     }
 
+    let spotInvite = null;
+    if (isNormallyClosed) {
+      const spotCheck = isCampEligibleForSpotRegistration(camp);
+      if (spotCheck.eligible && sessionUser?.id) {
+        spotInvite = await getPendingSpotRegistrationForUser(query, campId, sessionUser.id);
+      }
+
+      if (!spotInvite) {
+        if (camp.status !== 'active') {
+          return NextResponse.json({
+            error: `Registrations are not open for "${camp.title}" (Status: ${camp.status.toUpperCase()}). Payment cannot be accepted.`
+          }, { status: 400 });
+        }
+        if (camp.registration_start_date && now < new Date(camp.registration_start_date)) {
+          return NextResponse.json({
+            error: `Registrations for "${camp.title}" open on ${new Date(camp.registration_start_date).toLocaleDateString('en-IN')}. Payment cannot be accepted.`
+          }, { status: 400 });
+        }
+        return NextResponse.json({
+          error: `Registrations for "${camp.title}" closed on ${new Date(camp.registration_deadline).toLocaleDateString('en-IN')}. Payment cannot be accepted.`
+        }, { status: 400 });
+      }
+
+      // Spot registration strictly permits single-user self registration (no bulk, even for managers)
+      if (entriesList.length > 1) {
+        return NextResponse.json({
+          error: 'Bulk registration is not permitted during Spot Registration. Only the invited user can register individually.'
+        }, { status: 403 });
+      }
+      const singleEmail = (entriesList[0]?.email || payerEmail || '').trim().toLowerCase();
+      if (singleEmail && singleEmail !== spotInvite.email.trim().toLowerCase()) {
+        return NextResponse.json({
+          error: `Spot registration is only permitted for the invited email (${spotInvite.email}).`
+        }, { status: 403 });
+      }
+    }
+
+    // --- Strict Anti-Tampering: Recompute true cost server-side ---
     // Enforce Student single-registration restriction before charging Razorpay
     if (entriesList.length > 1) {
-      const sessionUser = await getAuthUserFromCookies();
       const resolvedUserId = sessionUser?.id;
       if (!resolvedUserId) {
         return NextResponse.json({

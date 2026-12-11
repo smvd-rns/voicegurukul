@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
 import { sendCampDevoteeWelcomeAccountEmail } from '@/lib/utils/email';
 import { calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
+import { applyCampExtensionToRegistration } from '@/lib/camps/extension';
 
 const UNDERPAY_TOLERANCE_PAISE = 100; // ₹1 rounding only — never allow intentional underpay
 
@@ -192,11 +193,69 @@ export async function autoCompleteCampOrderRegistration(
       [finalPaymentId, orderId]
     );
 
+    // Handle Camp Date Extension orders directly without creating duplicate registrations
+    if (campOrder.order_type === 'extension') {
+      const expectedPaise = Math.round(Number(campOrder.amount || 0) * 100);
+      if (paidPaise + UNDERPAY_TOLERANCE_PAISE < expectedPaise) {
+        await query(
+          `UPDATE camp_payment_orders SET status = 'underpaid_flagged', updated_at = NOW() WHERE order_id = $1`,
+          [orderId]
+        );
+        return {
+          success: false,
+          underpaid: true,
+          error: 'Extension payment is less than required amount.',
+        };
+      }
+      const extRes = await applyCampExtensionToRegistration({ orderId, paymentId: finalPaymentId });
+      if (!extRes.success) {
+        return { success: false, error: extRes.error || 'Failed to apply extension' };
+      }
+      return {
+        success: true,
+        count: 1,
+        amount: Number(campOrder.amount || 0),
+        payerName: campOrder.payer_name || undefined,
+        payerContact: campOrder.payer_contact || undefined,
+        payerEmail: campOrder.payer_email || undefined,
+        alreadyRegistered: Boolean(extRes.alreadyApplied),
+      };
+    }
+
     // 3. Check if registration already exists for this payment_id or order_id
     const regCheck = await query(
       `SELECT id, group_id FROM camp_registrations WHERE payment_id = $1 OR order_id = $2 LIMIT 1`,
       [finalPaymentId, orderId]
     );
+
+    // Handle Camp Date Extension orders directly without creating duplicate registrations
+    if (campOrder.order_type === 'extension') {
+      const expectedPaise = Math.round(Number(campOrder.amount || 0) * 100);
+      if (paidPaise + UNDERPAY_TOLERANCE_PAISE < expectedPaise) {
+        await query(
+          `UPDATE camp_payment_orders SET status = 'underpaid_flagged', updated_at = NOW() WHERE order_id = $1`,
+          [orderId]
+        );
+        return {
+          success: false,
+          underpaid: true,
+          error: 'Extension payment is less than required amount.',
+        };
+      }
+      const extRes = await applyCampExtensionToRegistration({ orderId, paymentId: finalPaymentId });
+      if (!extRes.success) {
+        return { success: false, error: extRes.error || 'Failed to apply extension' };
+      }
+      return {
+        success: true,
+        count: 1,
+        amount: Number(campOrder.amount || 0),
+        payerName: campOrder.payer_name || undefined,
+        payerContact: campOrder.payer_contact || undefined,
+        payerEmail: campOrder.payer_email || undefined,
+        alreadyRegistered: Boolean(extRes.alreadyApplied),
+      };
+    }
 
     if (regCheck.rows.length > 0) {
       await query(
@@ -454,6 +513,35 @@ export async function autoCompleteCampOrderRegistration(
        WHERE order_id = $2`,
       [finalPaymentId, orderId]
     );
+
+    // Handle Camp Date Extension orders directly without creating duplicate registrations
+    if (campOrder.order_type === 'extension') {
+      const expectedPaise = Math.round(Number(campOrder.amount || 0) * 100);
+      if (paidPaise + UNDERPAY_TOLERANCE_PAISE < expectedPaise) {
+        await query(
+          `UPDATE camp_payment_orders SET status = 'underpaid_flagged', updated_at = NOW() WHERE order_id = $1`,
+          [orderId]
+        );
+        return {
+          success: false,
+          underpaid: true,
+          error: 'Extension payment is less than required amount.',
+        };
+      }
+      const extRes = await applyCampExtensionToRegistration({ orderId, paymentId: finalPaymentId });
+      if (!extRes.success) {
+        return { success: false, error: extRes.error || 'Failed to apply extension' };
+      }
+      return {
+        success: true,
+        count: 1,
+        amount: Number(campOrder.amount || 0),
+        payerName: campOrder.payer_name || undefined,
+        payerContact: campOrder.payer_contact || undefined,
+        payerEmail: campOrder.payer_email || undefined,
+        alreadyRegistered: Boolean(extRes.alreadyApplied),
+      };
+    }
 
     console.log(`[Auto-Register] Successfully auto-registered ${insertedRegistrations.length} devotee(s) for camp order ${orderId} (Payment: ${finalPaymentId})`);
     return {

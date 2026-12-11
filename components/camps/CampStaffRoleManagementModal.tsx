@@ -38,17 +38,17 @@ export default function CampStaffRoleManagementModal({
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
 
   const [selectedCampId, setSelectedCampId] = useState<string>(camps[0]?.id || '');
-  const [selectedPermissions, setSelectedPermissions] = useState<('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals')[]>(['attendance']);
+  const [selectedPermissions, setSelectedPermissions] = useState<('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration')[]>(['attendance']);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const togglePermission = (type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals') => {
+  const togglePermission = (type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration') => {
     if (type === 'both') {
       if (selectedPermissions.includes('both')) {
         setSelectedPermissions(['attendance']);
       } else {
-        setSelectedPermissions(['both', 'attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals']);
+        setSelectedPermissions(['both', 'attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration']);
       }
       return;
     }
@@ -314,6 +314,13 @@ export default function CampStaffRoleManagementModal({
           bg: 'bg-teal-50',
           text: 'text-teal-900',
           border: 'border-teal-200',
+        };
+      case 'spot_registration':
+        return {
+          label: 'Spot Registration Desk',
+          bg: 'bg-rose-50',
+          text: 'text-rose-900',
+          border: 'border-rose-200',
         };
       case 'both':
       default:
@@ -612,6 +619,29 @@ export default function CampStaffRoleManagementModal({
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                       Payment desk. Cross-verify IDT passcodes and bank UTRs to approve pending transfer payments.
+                    </p>
+                  </div>
+
+                  {/* Option 4b: Spot Registration Desk */}
+                  <div
+                    onClick={() => togglePermission('spot_registration')}
+                    className={`p-3 rounded-xl border cursor-pointer flex flex-col justify-between transition-all select-none ${
+                      selectedPermissions.includes('spot_registration') || selectedPermissions.includes('both')
+                        ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-sm ring-1 ring-rose-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-black text-xs">
+                      <input
+                        type="checkbox"
+                        checked={selectedPermissions.includes('spot_registration') || selectedPermissions.includes('both')}
+                        onChange={() => {}}
+                        className="w-4 h-4 text-rose-600 rounded focus:ring-rose-500 cursor-pointer pointer-events-none"
+                      />
+                      <span>Spot Registration Desk</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                      Allow specific existing users by email to register individually even after registration closes.
                     </p>
                   </div>
 

@@ -3,9 +3,10 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
-import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail } from '@/lib/utils/email';
+import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail, sendCampSpotRegistrationInviteEmail } from '@/lib/utils/email';
+import { isCampEligibleForSpotRegistration } from '@/lib/camps/spot-registration';
 
-import { query } from '@/lib/db';
+import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { Camp, CampRegistration, CampRefundRequest, CampAuditTransaction, CampAdminAllocation } from '@/types';
 import { buildMealMatrix, sortMealDays, parseMealDayToIso, calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
@@ -1595,19 +1596,6 @@ export async function restoreCancelledCampPassAction(
 
     const restoredRegIds = toRestore.map(cr => cr.reg_id);
 
-    // 1. Restore only the selected registrations back to valid active passes
-    await query(
-      `UPDATE camp_registrations
-       SET is_cancelled = false,
-           cancellation_id = null,
-           cancellation_reason = null,
-           cancelled_at = null,
-           payment_status = 'completed',
-           updated_at = NOW()
-       WHERE id = ANY($1::uuid[]) AND camp_id = $2`,
-      [restoredRegIds, campId]
-    );
-
     // 2. Recalculate remaining refund totals & breakdown
     const existingBreakdown = (refundReq.breakdown && typeof refundReq.breakdown === 'object') ? refundReq.breakdown : {};
     const prevReverted: any[] = Array.isArray(existingBreakdown.reverted_passes) ? existingBreakdown.reverted_passes : [];
@@ -1665,35 +1653,70 @@ export async function restoreCancelledCampPassAction(
     };
 
     const nextStatus = allReverted ? 'rejected' : refundReq.status;
+    const nextProcessedBy = allReverted ? adminIdentifier : refundReq.processed_by;
     const nextCancellationType = remaining.length > 0 && refundReq.cancellation_type === 'FULL'
       ? 'PARTIAL_ATTENDEES'
       : refundReq.cancellation_type;
+    const nextRegistrationId = (remaining.length > 0 && restoredRegIds.includes(refundReq.registration_id))
+      ? remaining[0].reg_id
+      : refundReq.registration_id;
 
-    const updateRes = await query(
-      `UPDATE camp_refund_requests
-       SET cancelled_registrations = $1::jsonb,
-           original_total_amount = $2,
-           refund_amount = $3,
-           breakdown = $4::jsonb,
-           status = $5,
-           cancellation_type = $6,
-           admin_notes = $7,
-           processed_by = CASE WHEN $5 = 'rejected' THEN $8 ELSE processed_by END,
-           updated_at = NOW()
-       WHERE id = $9
-       RETURNING *`,
-      [
-        JSON.stringify(remaining),
-        newOriginalTotal,
-        newRefundAmount,
-        JSON.stringify(updatedBreakdown),
-        nextStatus,
-        nextCancellationType,
-        combinedNotes,
-        adminIdentifier,
-        refundRequestId
-      ]
-    );
+    // Run both updates atomically in a single transaction so registrations and refund requests never go out of sync
+    const client = await pool.connect();
+    let updatedRefundRequest: CampRefundRequest;
+    try {
+      await client.query('BEGIN');
+
+      // 1. Restore only the selected registrations back to valid active passes
+      await client.query(
+        `UPDATE camp_registrations
+         SET is_cancelled = false,
+             cancellation_id = null,
+             cancellation_reason = null,
+             cancelled_at = null,
+             payment_status = 'completed',
+             updated_at = NOW()
+         WHERE id = ANY($1::uuid[]) AND camp_id = $2`,
+        [restoredRegIds, campId]
+      );
+
+      // 2. Update the refund request with remaining cancelled passes and recalculated totals
+      const updateRes = await client.query(
+        `UPDATE camp_refund_requests
+         SET cancelled_registrations = $1::jsonb,
+             original_total_amount = $2,
+             refund_amount = $3,
+             breakdown = $4::jsonb,
+             status = $5,
+             cancellation_type = $6,
+             admin_notes = $7,
+             processed_by = $8,
+             registration_id = $9,
+             updated_at = NOW()
+         WHERE id = $10
+         RETURNING *`,
+        [
+          JSON.stringify(remaining),
+          newOriginalTotal,
+          newRefundAmount,
+          JSON.stringify(updatedBreakdown),
+          nextStatus,
+          nextCancellationType,
+          combinedNotes,
+          nextProcessedBy,
+          nextRegistrationId,
+          refundRequestId
+        ]
+      );
+
+      await client.query('COMMIT');
+      updatedRefundRequest = updateRes.rows[0] as CampRefundRequest;
+    } catch (txError) {
+      await client.query('ROLLBACK');
+      throw txError;
+    } finally {
+      client.release();
+    }
 
     revalidatePath(`/dashboard/admin/camps/${campId}/registrations`);
     revalidatePath('/dashboard/camp');
@@ -1701,7 +1724,7 @@ export async function restoreCancelledCampPassAction(
       success: true,
       restoredCount: toRestore.length,
       remainingCount: remaining.length,
-      refundRequest: updateRes.rows[0] as CampRefundRequest
+      refundRequest: updatedRefundRequest
     };
   } catch (error: any) {
     console.error('restoreCancelledCampPassAction error:', error);
@@ -2551,9 +2574,17 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
 
     const ordersByOrderId = new Map<string, any>();
     const ordersByPaymentId = new Map<string, any>();
+    const confirmedExtensionsByRegId = new Map<string, any[]>();
     for (const o of campOrders) {
       if (o.order_id) ordersByOrderId.set(o.order_id, o);
       if (o.payment_id) ordersByPaymentId.set(o.payment_id, o);
+      if (o.order_type === 'extension' && o.booking_status === 'confirmed' && o.extension_registration_id) {
+        if (o.order_id) handledOrderIds.add(o.order_id);
+        if (o.payment_id) handledPaymentIds.add(o.payment_id);
+        const list = confirmedExtensionsByRegId.get(o.extension_registration_id) || [];
+        list.push(o);
+        confirmedExtensionsByRegId.set(o.extension_registration_id, list);
+      }
     }
 
     // Index existing registrations & enrich with live gateway status if available
@@ -2581,15 +2612,105 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
       // Net camp fee received by Gurukul/Camp
       t.net_camp_fee = Number(t.total_amount || 0);
 
-      // Gross amount paid by devotee at checkout (including gateway surcharge)
-      if (t.payment_method === 'RAZORPAY') {
-        if (matchedOrder && Number(matchedOrder.amount) > 0) {
-          t.gross_paid_amount = Number(matchedOrder.amount);
-        } else if (matchedRzp && Number(matchedRzp.amount) > 0) {
-          t.gross_paid_amount = Number(matchedRzp.amount) / 100;
-        } else {
-          t.gross_paid_amount = surchargePct > 0 ? Math.round(t.net_camp_fee * (1 + surchargePct / 100)) : t.net_camp_fee;
+      // Collect any confirmed date-extension orders linked to participants in this transaction
+      const participantIds: string[] = Array.isArray(t.participants)
+        ? t.participants.map((p: any) => p?.id).filter(Boolean)
+        : [];
+      const linkedExtensions: any[] = [];
+      for (const pid of participantIds) {
+        const exts = confirmedExtensionsByRegId.get(pid);
+        if (exts && exts.length > 0) {
+          linkedExtensions.push(...exts);
         }
+      }
+
+      let extensionGrossTotal = 0;
+      const extensionLogRows: any[] = [];
+      if (linkedExtensions.length > 0) {
+        (t as any).extensions = linkedExtensions.map((ext) => {
+          const meta = typeof ext.extension_metadata === 'string'
+            ? JSON.parse(ext.extension_metadata || '{}')
+            : (ext.extension_metadata || {});
+          const extRzp = rzpPayments.find(p => p.id === ext.payment_id || (ext.order_id && p.order_id === ext.order_id));
+          if (extRzp?.id) handledPaymentIds.add(extRzp.id);
+          if (ext.order_id) handledOrderIds.add(ext.order_id);
+          const extGross = Number(ext.amount || 0) > 0
+            ? Number(ext.amount)
+            : (extRzp && Number(extRzp.amount) > 0 ? Number(extRzp.amount) / 100 : 0);
+          extensionGrossTotal += extGross;
+          const extraBase = Number(meta.extraBaseAmount || 0);
+          const surchargeAmt = Number(meta.surchargeAmount || Math.max(0, extGross - extraBase));
+
+          extensionLogRows.push({
+            txn_id: `ext_${ext.order_id || ext.id}`,
+            camp_id: t.camp_id,
+            camp_title: t.camp_title,
+            camp_slug: t.camp_slug,
+            poc_name: ext.payer_name || t.poc_name,
+            poc_contact: ext.payer_contact || t.poc_contact,
+            email: ext.payer_email || t.email,
+            payment_method: 'RAZORPAY',
+            payment_status: 'completed',
+            booking_status: 'confirmed',
+            is_extension_log: true,
+            parent_order_id: t.order_id || '',
+            parent_payment_id: t.payment_id || '',
+            parent_registration_id: ext.extension_registration_id || '',
+            extension_dates: meta.firstMealDate && meta.lastMealDate
+              ? `${meta.firstMealDate} (${meta.firstMealType || 'Breakfast'}) → ${meta.lastMealDate} (${meta.lastMealType || 'Dinner'})`
+              : '',
+            payment_id: ext.payment_id || extRzp?.id || '',
+            order_id: ext.order_id || '',
+            created_at: ext.created_at || t.created_at,
+            participant_count: 1,
+            gross_amount: extraBase,
+            total_amount: extraBase,
+            net_camp_fee: extraBase,
+            gross_paid_amount: extGross,
+            gateway_surcharge: surchargeAmt,
+            gateway_status: extRzp?.status || 'captured',
+            gateway_fee: extRzp?.fee ? extRzp.fee / 100 : undefined,
+            gateway_tax: extRzp?.tax ? extRzp.tax / 100 : undefined,
+            gateway_method: extRzp?.method,
+            participants: t.participants?.filter((p: any) => p?.id === ext.extension_registration_id) || [],
+          });
+
+          return {
+            order_id: ext.order_id,
+            payment_id: ext.payment_id || extRzp?.id || '',
+            amount: extGross,
+            extra_base_amount: extraBase,
+            surcharge_amount: surchargeAmt,
+            first_meal_date: meta.firstMealDate,
+            first_meal_type: meta.firstMealType,
+            last_meal_date: meta.lastMealDate,
+            last_meal_type: meta.lastMealType,
+            created_at: ext.created_at,
+          };
+        });
+      }
+      if (extensionLogRows.length > 0) {
+        (t as any)._extensionLogRows = extensionLogRows;
+      }
+
+      // Gross amount paid by devotee at checkout (including gateway surcharge + any extension payments)
+      if (t.payment_method === 'RAZORPAY') {
+        let baseGross = 0;
+        if (matchedOrder && Number(matchedOrder.amount) > 0) {
+          baseGross = Number(matchedOrder.amount);
+        } else if (matchedRzp && Number(matchedRzp.amount) > 0) {
+          baseGross = Number(matchedRzp.amount) / 100;
+        } else {
+          const baseNetWithoutExt = Math.max(
+            0,
+            t.net_camp_fee - linkedExtensions.reduce((s, ext) => {
+              const m = typeof ext.extension_metadata === 'string' ? JSON.parse(ext.extension_metadata || '{}') : (ext.extension_metadata || {});
+              return s + Number(m.extraBaseAmount || 0);
+            }, 0)
+          );
+          baseGross = surchargePct > 0 ? Math.round(baseNetWithoutExt * (1 + surchargePct / 100)) : baseNetWithoutExt;
+        }
+        t.gross_paid_amount = baseGross + extensionGrossTotal;
         t.gateway_surcharge = Math.max(0, t.gross_paid_amount - t.net_camp_fee);
       } else {
         t.gross_paid_amount = t.net_camp_fee;
@@ -2977,6 +3098,19 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
     const missingBookingsCount = transactions.filter(t => t.booking_status === 'missing_booking').length;
     const missingBookingsAmount = transactions.filter(t => t.booking_status === 'missing_booking').reduce((sum, t) => sum + (Number(t.total_amount) || 0), 0);
     const failedPaymentsCount = transactions.filter(t => t.booking_status === 'failed').length;
+
+    // Flatten dedicated Pass Extension audit entries into the visible ledger after stats are computed (avoids double-counting)
+    const extLogRows: any[] = [];
+    for (const t of transactions) {
+      if (Array.isArray((t as any)._extensionLogRows) && (t as any)._extensionLogRows.length > 0) {
+        extLogRows.push(...(t as any)._extensionLogRows);
+        delete (t as any)._extensionLogRows;
+      }
+    }
+    if (extLogRows.length > 0) {
+      transactions.push(...extLogRows);
+      transactions.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    }
 
     return {
       success: true,
@@ -3649,11 +3783,42 @@ export async function getActiveCampsForUserAction(clientUserId?: string) {
       FROM camps c
       LEFT JOIN camp_registrations r ON r.camp_id = c.id
       WHERE c.status = 'active'
+         OR (
+           $1::uuid IS NOT NULL
+           AND c.status IN ('active', 'closed')
+           AND (c.end_date IS NULL OR c.end_date::date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+           AND EXISTS (
+             SELECT 1 FROM camp_spot_registrations sr
+             WHERE sr.camp_id = c.id AND sr.user_id = $1::uuid AND sr.status = 'pending'
+           )
+         )
       GROUP BY c.id
       ORDER BY c.start_date ASC, c.created_at DESC
     `;
-    const res = await query(sql);
+    const res = await query(sql, [resolvedUserId || null]);
     const allCamps = res.rows as (Camp & { registration_count?: number })[];
+
+    // Attach spot registration invite metadata for authenticated users
+    if (resolvedUserId && allCamps.length > 0) {
+      try {
+        const spotRes = await query(
+          `SELECT id, camp_id FROM camp_spot_registrations WHERE user_id = $1 AND status = 'pending'`,
+          [resolvedUserId]
+        );
+        const spotMap = new Map<string, string>();
+        for (const row of spotRes.rows) {
+          spotMap.set(row.camp_id, row.id);
+        }
+        for (const camp of allCamps) {
+          if (spotMap.has(camp.id)) {
+            camp.has_spot_registration_invite = true;
+            camp.spot_registration_invite_id = spotMap.get(camp.id);
+          }
+        }
+      } catch (spotErr) {
+        console.warn('Spot registration lookup in getActiveCampsForUserAction skipped:', spotErr);
+      }
+    }
 
     if (!resolvedUserId) {
       // Unauthenticated view: only camps open to all centers are visible
@@ -3722,8 +3887,9 @@ export async function getActiveCampsForUserAction(clientUserId?: string) {
       }
     }
 
-    // Filter camps: either open to all (eligible_centers is empty), or user's center is in eligible_centers
+    // Filter camps: either open to all (eligible_centers is empty), user has a spot registration invite, or user's center is in eligible_centers
     const visibleCamps = allCamps.filter(c => {
+      if (c.has_spot_registration_invite) return true;
       const eligible = Array.isArray(c.eligible_centers) ? c.eligible_centers : [];
       if (eligible.length === 0) return true; // Open to all centers
 
@@ -3884,16 +4050,18 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
       camp_refund_config?: any;
       camp_payment_config?: any;
       camp_meal_pricing?: any[];
+      camp_accommodation_pricing?: any;
+      camp_special_waivers?: any;
       camp_tracks?: any[];
       is_own_registration: boolean;
     })[];
 
-    let campConfigs: Record<string, { refund_config?: any; payment_config?: any; meal_pricing?: any[] }> = {};
+    let campConfigs: Record<string, { refund_config?: any; payment_config?: any; meal_pricing?: any[]; accommodation_pricing?: any; special_waivers?: any }> = {};
     if (registrations.length > 0) {
       const campIds = Array.from(new Set(registrations.map(r => r.camp_id).filter(Boolean)));
       if (campIds.length > 0) {
         const cfgRes = await query(
-          `SELECT id, refund_config, payment_config, meal_pricing FROM camps WHERE id = ANY($1)`,
+          `SELECT id, refund_config, payment_config, meal_pricing, accommodation_pricing, special_waivers FROM camps WHERE id = ANY($1)`,
           [campIds]
         );
         for (const c of cfgRes.rows) {
@@ -3901,6 +4069,8 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
             refund_config: c.refund_config,
             payment_config: c.payment_config,
             meal_pricing: c.meal_pricing,
+            accommodation_pricing: c.accommodation_pricing,
+            special_waivers: c.special_waivers,
           };
         }
       }
@@ -4235,8 +4405,8 @@ export async function getCampAllocationsAction(campId?: string) {
 export async function assignCampStaffAction(data: {
   userId: string;
   campId: string;
-  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals';
-  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals')[];
+  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration';
+  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration')[];
   notes?: string;
 }) {
   try {
@@ -4245,7 +4415,7 @@ export async function assignCampStaffAction(data: {
       throw new Error('Forbidden: Super Admin privileges required to assign staff');
     }
 
-    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals')[] =
+    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration')[] =
       data.permissionTypes && data.permissionTypes.length > 0
         ? data.permissionTypes
         : data.permissionType
@@ -4361,7 +4531,7 @@ export async function getUserAllocatedCampsAction() {
       const camps = res.rows.map(c => ({
         ...c,
         user_role: 'super_admin',
-        user_roles: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'both'],
+        user_roles: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'both'],
       }));
       return { success: true, camps, isSuperAdmin: true };
     }
@@ -7094,6 +7264,226 @@ export async function superAdminTransferCampPassAction(params: {
     };
   } catch (error: any) {
     console.error('superAdminTransferCampPassAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Helper to verify caller is Super Admin or has 'spot_registration' / 'both' staff allocation for a camp.
+ */
+async function verifySpotRegistrationStaffAccess(campId: string) {
+  const user = await getAuthUserFromCookies();
+  if (!user) {
+    throw new Error('Unauthorized: Please log in.');
+  }
+
+  const uRes = await query('SELECT id, name, email, role FROM users WHERE id = $1', [user.id]);
+  if (uRes.rows.length === 0) {
+    throw new Error('User account not found.');
+  }
+  const dbUser = uRes.rows[0];
+  const roles = (Array.isArray(dbUser.role) ? dbUser.role : [dbUser.role])
+    .map((r: any) => Number(r))
+    .filter((r: number) => !isNaN(r));
+  const isSuperAdmin = roles.includes(8) || (Array.isArray(dbUser.role) && dbUser.role.includes('super_admin' as any));
+
+  if (!isSuperAdmin) {
+    const allocRes = await query(
+      `SELECT permission_type FROM camp_admin_allocations
+       WHERE user_id = $1 AND camp_id = $2 AND permission_type IN ('spot_registration', 'both')
+       LIMIT 1`,
+      [user.id, campId]
+    );
+    if (allocRes.rows.length === 0) {
+      throw new Error('Forbidden: You do not have Spot Registration access for this camp.');
+    }
+  }
+
+  return { user: dbUser, isSuperAdmin };
+}
+
+/**
+ * Fetch spot registration invites and camp details for authorized staff.
+ */
+export async function getCampSpotRegistrationsAction(campId: string) {
+  try {
+    await verifySpotRegistrationStaffAccess(campId);
+
+    const campRes = await query(
+      `SELECT id, title, slug, status, start_date, end_date, venue, registration_deadline, late_fee, late_fee_start_date
+       FROM camps WHERE id = $1`,
+      [campId]
+    );
+    if (campRes.rows.length === 0) {
+      return { success: false, error: 'Camp not found.' };
+    }
+
+    const invitesRes = await query(
+      `SELECT sr.*,
+              u.name AS user_name,
+              u.phone AS user_phone,
+              COALESCE(u.current_center, u.center) AS user_center,
+              inv.name AS invited_by_name
+       FROM camp_spot_registrations sr
+       LEFT JOIN users u ON u.id = sr.user_id
+       LEFT JOIN users inv ON inv.id = sr.invited_by
+       WHERE sr.camp_id = $1
+       ORDER BY sr.created_at DESC`,
+      [campId]
+    );
+
+    return {
+      success: true,
+      camp: campRes.rows[0],
+      invites: invitesRes.rows,
+    };
+  } catch (error: any) {
+    console.error('getCampSpotRegistrationsAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Create a spot registration invite for an existing user by email and send them an email notification.
+ */
+export async function createCampSpotRegistrationInviteAction(params: {
+  campId: string;
+  email: string;
+  notes?: string;
+}) {
+  try {
+    const { campId, email, notes } = params;
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
+
+    const { user: staffUser } = await verifySpotRegistrationStaffAccess(campId);
+
+    // 1. Verify camp is eligible (active or closed, and live dates have not ended)
+    const campRes = await query(
+      `SELECT id, title, slug, status, start_date, end_date, venue, late_fee, late_fee_start_date
+       FROM camps WHERE id = $1`,
+      [campId]
+    );
+    if (campRes.rows.length === 0) {
+      return { success: false, error: 'Camp not found.' };
+    }
+    const camp = campRes.rows[0];
+    const eligibility = isCampEligibleForSpotRegistration(camp);
+    if (!eligibility.eligible) {
+      return { success: false, error: eligibility.reason || 'Spot registration is closed for this camp.' };
+    }
+
+    // 2. Check if user account exists on the platform
+    const userRes = await query(
+      `SELECT id, name, email, phone, COALESCE(current_center, center) AS user_center
+       FROM users
+       WHERE LOWER(TRIM(email)) = $1
+       LIMIT 1`,
+      [cleanEmail]
+    );
+    if (userRes.rows.length === 0) {
+      return {
+        success: false,
+        error: 'This email ID user does not exist. Please try with a correct mail ID.',
+      };
+    }
+    const targetUser = userRes.rows[0];
+
+    // 3. Check if a pending invite already exists
+    const existingPending = await query(
+      `SELECT id FROM camp_spot_registrations WHERE camp_id = $1 AND user_id = $2 AND status = 'pending' LIMIT 1`,
+      [campId, targetUser.id]
+    );
+    if (existingPending.rows.length > 0) {
+      return {
+        success: false,
+        error: `A pending spot registration invite already exists for ${targetUser.email}.`,
+      };
+    }
+
+    // 4. Insert invite
+    const insertRes = await query(
+      `INSERT INTO camp_spot_registrations (camp_id, user_id, email, invited_by, notes, status)
+       VALUES ($1, $2, $3, $4, $5, 'pending')
+       RETURNING *`,
+      [campId, targetUser.id, targetUser.email.trim().toLowerCase(), staffUser.id, notes?.trim() || null]
+    );
+    const invite = insertRes.rows[0];
+
+    // 5. Send email notification to the user
+    let emailSent = false;
+    try {
+      const isLateActive = Boolean(
+        Number(camp.late_fee) > 0 &&
+        camp.late_fee_start_date &&
+        new Date() >= new Date(camp.late_fee_start_date)
+      );
+      emailSent = await sendCampSpotRegistrationInviteEmail({
+        userEmail: targetUser.email,
+        participantName: targetUser.name || 'Devotee',
+        campTitle: camp.title,
+        campStartDate: camp.start_date,
+        campEndDate: camp.end_date,
+        campVenue: camp.venue,
+        lateFee: isLateActive ? Number(camp.late_fee) : 0,
+      });
+    } catch (mailErr) {
+      console.warn('Spot registration email send failed:', mailErr);
+    }
+
+    revalidatePath('/dashboard/camp');
+    return {
+      success: true,
+      invite: {
+        ...invite,
+        user_name: targetUser.name,
+        user_phone: targetUser.phone,
+        user_center: targetUser.user_center,
+        invited_by_name: staffUser.name,
+      },
+      emailSent,
+      message: emailSent
+        ? `Spot registration enabled for ${targetUser.name || targetUser.email} and email sent.`
+        : `Spot registration enabled for ${targetUser.name || targetUser.email} (email dispatch skipped/unavailable).`,
+    };
+  } catch (error: any) {
+    console.error('createCampSpotRegistrationInviteAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Revoke a pending spot registration invite.
+ */
+export async function revokeCampSpotRegistrationInviteAction(inviteId: string) {
+  try {
+    const findRes = await query(`SELECT id, camp_id, status FROM camp_spot_registrations WHERE id = $1`, [inviteId]);
+    if (findRes.rows.length === 0) {
+      return { success: false, error: 'Spot registration invite not found.' };
+    }
+    const existing = findRes.rows[0];
+    if (existing.status !== 'pending') {
+      return { success: false, error: `Cannot revoke an invite with status "${existing.status}".` };
+    }
+
+    const { user: staffUser } = await verifySpotRegistrationStaffAccess(existing.camp_id);
+
+    await query(
+      `UPDATE camp_spot_registrations
+       SET status = 'revoked',
+           revoked_at = NOW(),
+           revoked_by = $2,
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'`,
+      [inviteId, staffUser.id]
+    );
+
+    revalidatePath('/dashboard/camp');
+    return { success: true, message: 'Spot registration invite revoked.' };
+  } catch (error: any) {
+    console.error('revokeCampSpotRegistrationInviteAction error:', error);
     return { success: false, error: error.message };
   }
 }

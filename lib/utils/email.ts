@@ -1469,6 +1469,165 @@ export async function sendCampTransferCorrectionEmail(params: {
     });
 }
 
+export async function sendCampExtensionAllowedEmail(params: {
+    userEmail: string;
+    participantName: string;
+    campTitle: string;
+    currentFirstMealDate?: string;
+    currentFirstMealType?: string;
+    currentLastMealDate?: string;
+    currentLastMealType?: string;
+    campDashboardUrl?: string;
+}) {
+    const {
+        userEmail,
+        participantName,
+        campTitle,
+        currentFirstMealDate,
+        currentFirstMealType,
+        currentLastMealDate,
+        currentLastMealType,
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp'
+    } = params;
+
+    const subject = `Camp Date Extension Enabled: ${campTitle}`;
+
+    const htmlBody = `
+        <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${participantName}</strong>,</p>
+        <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+            A Super Administrator has enabled <strong>Camp Date Extension</strong> for your registration in <strong>${campTitle}</strong>.
+        </p>
+
+        <div style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 20px; margin: 22px 0;">
+            <div style="margin-bottom: 12px;">
+                <span style="font-size: 13px; font-weight: 800; color: #166534; text-transform: uppercase; letter-spacing: 0.05em;">
+                    &#10004; Date Extension Approved
+                </span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                    <td style="padding: 6px 0; color: #166534; font-weight: 600; width: 42%;">Camp Event:</td>
+                    <td style="padding: 6px 0; color: #052e16; font-weight: 700;">${campTitle}</td>
+                </tr>
+                ${currentFirstMealDate ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #166534; font-weight: 600;">Current Check-in Meal:</td>
+                    <td style="padding: 6px 0; color: #052e16; font-weight: 700;">${currentFirstMealDate} (${currentFirstMealType || 'Breakfast'})</td>
+                </tr>
+                ` : ''}
+                ${currentLastMealDate ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #166534; font-weight: 600;">Current Check-out Meal:</td>
+                    <td style="padding: 6px 0; color: #052e16; font-weight: 700;">${currentLastMealDate} (${currentLastMealType || 'Dinner'})</td>
+                </tr>
+                ` : ''}
+            </table>
+        </div>
+
+        <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+            You can now visit <strong>My Passes</strong>, click <strong>Extend Dates</strong> on your pass, choose your new dates &amp; meals, and pay only the extra difference (with <strong>no late fee</strong>). Your pass and QR code will update automatically after payment.
+        </p>
+
+        <div style="text-align: center; margin: 24px 0;">
+            <a href="${campDashboardUrl}" style="display: inline-block; background-color: #059669; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+                Go to My Passes &amp; Extend Dates
+            </a>
+        </div>
+    `;
+
+    const htmlContent = getEmailWrapper('Camp Date Extension Enabled', htmlBody);
+
+    return await dispatchEmail({
+        to: userEmail,
+        subject,
+        html: htmlContent,
+    });
+}
+
+export async function sendCampSpotRegistrationInviteEmail(params: {
+    userEmail: string;
+    participantName: string;
+    campTitle: string;
+    campStartDate?: string;
+    campEndDate?: string;
+    campVenue?: string;
+    campDashboardUrl?: string;
+    lateFee?: number;
+}) {
+    const {
+        userEmail,
+        participantName,
+        campTitle,
+        campStartDate,
+        campEndDate,
+        campVenue,
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp',
+        lateFee = 0,
+    } = params;
+
+    const subject = `Spot Registration Enabled: ${campTitle}`;
+
+    const dateRange = campStartDate && campEndDate
+        ? `${new Date(campStartDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} - ${new Date(campEndDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+        : '';
+
+    const htmlBody = `
+        <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${participantName}</strong>,</p>
+        <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+            You have been granted <strong>Spot Registration</strong> access for <strong>${campTitle}</strong>.
+        </p>
+
+        <div style="background-color: #fffbeb; border: 1.5px solid #fcd34d; border-radius: 12px; padding: 20px; margin: 22px 0;">
+            <div style="margin-bottom: 12px;">
+                <span style="font-size: 13px; font-weight: 800; color: #92400e; text-transform: uppercase; letter-spacing: 0.05em;">
+                    &#10004; Spot Registration Access Granted
+                </span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600; width: 42%;">Camp Event:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${campTitle}</td>
+                </tr>
+                ${dateRange ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Dates:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${dateRange}</td>
+                </tr>
+                ` : ''}
+                ${campVenue ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Venue:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${campVenue}</td>
+                </tr>
+                ` : ''}
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Allowed Email:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${userEmail}</td>
+                </tr>
+            </table>
+        </div>
+
+        <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+            Please log in using <strong>${userEmail}</strong> and open the Camp Dashboard to complete your registration.
+            <strong>Note:</strong> Spot registration is strictly for your individual registration only (bulk registration is not permitted).${lateFee > 0 ? ` Configured late registration charges (₹${lateFee}) and applicable camp fees will apply.` : ''}
+        </p>
+
+        <div style="text-align: center; margin: 24px 0;">
+            <a href="${campDashboardUrl}" style="display: inline-block; background-color: #d97706; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+                Login &amp; Complete Spot Registration
+            </a>
+        </div>
+    `;
+
+    const htmlContent = getEmailWrapper('Spot Registration Enabled', htmlBody);
+
+    return await dispatchEmail({
+        to: userEmail,
+        subject,
+        html: htmlContent,
+    });
+}
+
 
 
 

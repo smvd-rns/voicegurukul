@@ -12,6 +12,11 @@ import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions
 import { checkBatchInternalDuplicates, findExistingCampTrackRegistration } from '@/lib/utils/camp-duplicate-check';
 import { verifyCampAccommodationCapacity } from '@/lib/utils/camp-capacity';
 import { checkRateLimit } from '@/lib/rate-limit';
+import {
+  isCampEligibleForSpotRegistration,
+  getPendingSpotRegistrationForUser,
+  markSpotRegistrationUsed,
+} from '@/lib/camps/spot-registration';
 
 export async function POST(req: NextRequest) {
   let body: any = null;
@@ -53,24 +58,48 @@ export async function POST(req: NextRequest) {
     }
     const camp = campRes.rows[0];
 
-    // Enforce Active Status: Reject if camp is archived, closed, or draft
-    if (camp.status !== 'active') {
-      return NextResponse.json({
-        error: `Registrations are closed for this camp (Status: ${camp.status.toUpperCase()}). New registrations cannot be accepted.`
-      }, { status: 400 });
-    }
-
+    // Enforce Active Status or Valid Spot Registration Invite
     const now = new Date();
-    if (camp.registration_start_date && now < new Date(camp.registration_start_date)) {
-      return NextResponse.json({
-        error: `Registrations for "${camp.title}" open on ${new Date(camp.registration_start_date).toLocaleDateString('en-IN')}. New registrations cannot be accepted yet.`
-      }, { status: 400 });
-    }
+    const isNormallyClosed =
+      camp.status !== 'active' ||
+      (camp.registration_start_date && now < new Date(camp.registration_start_date)) ||
+      (camp.registration_deadline && now > new Date(camp.registration_deadline));
 
-    if (camp.registration_deadline && now > new Date(camp.registration_deadline)) {
-      return NextResponse.json({
-        error: `Registrations for "${camp.title}" closed on ${new Date(camp.registration_deadline).toLocaleDateString('en-IN')}. The deadline has passed.`
-      }, { status: 400 });
+    let spotInvite = null;
+    if (isNormallyClosed) {
+      const spotCheck = isCampEligibleForSpotRegistration(camp);
+      if (spotCheck.eligible && sessionUser?.id) {
+        spotInvite = await getPendingSpotRegistrationForUser(query, campId, sessionUser.id);
+      }
+
+      if (!spotInvite) {
+        if (camp.status !== 'active') {
+          return NextResponse.json({
+            error: `Registrations are closed for this camp (Status: ${camp.status.toUpperCase()}). New registrations cannot be accepted.`
+          }, { status: 400 });
+        }
+        if (camp.registration_start_date && now < new Date(camp.registration_start_date)) {
+          return NextResponse.json({
+            error: `Registrations for "${camp.title}" open on ${new Date(camp.registration_start_date).toLocaleDateString('en-IN')}. New registrations cannot be accepted yet.`
+          }, { status: 400 });
+        }
+        return NextResponse.json({
+          error: `Registrations for "${camp.title}" closed on ${new Date(camp.registration_deadline).toLocaleDateString('en-IN')}. The deadline has passed.`
+        }, { status: 400 });
+      }
+
+      // Spot registration strictly permits single-user self registration (no bulk, even for managers)
+      if (entries.length > 1) {
+        return NextResponse.json({
+          error: 'Bulk registration is not permitted during Spot Registration. Only the invited user can register individually.'
+        }, { status: 403 });
+      }
+      const singleEmail = (entries[0]?.email || email || body.email || '').trim().toLowerCase();
+      if (singleEmail && singleEmail !== spotInvite.email.trim().toLowerCase()) {
+        return NextResponse.json({
+          error: `Spot registration is only permitted for the invited email (${spotInvite.email}).`
+        }, { status: 403 });
+      }
     }
 
     // 1.5 Enforce Student single-registration restriction
@@ -790,7 +819,8 @@ export async function POST(req: NextRequest) {
           payment_screenshot_url, transaction_ref, transaction_date,
           is_waiting_list, hotel_receipt_url, hotel_name,
           verified_at, verified_by,
-          submitted_by_user_id, submitted_by_email
+          submitted_by_user_id, submitted_by_email,
+          is_spot_registration, spot_invited_by, spot_registration_id
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9,
@@ -804,7 +834,8 @@ export async function POST(req: NextRequest) {
           $38, $39, $40,
           $41, $42, $43,
           $44, $45,
-          $46, $47
+          $46, $47,
+          $48, $49, $50
         ) RETURNING *
       `;
 
@@ -855,11 +886,23 @@ export async function POST(req: NextRequest) {
         paymentMethod === 'RAZORPAY' ? new Date() : null,
         paymentMethod === 'RAZORPAY' ? (entry._roleWarning || entry._centerWarning || entry._roundsWarning || entry._duplicateWarning ? 'Razorpay (Restriction Flagged)' : 'Razorpay') : null,
         submittedByUserId,
-        submittedByEmail
+        submittedByEmail,
+        Boolean(spotInvite),
+        spotInvite?.invited_by || null,
+        spotInvite?.id || null
       ];
 
       const res = await query(sql, values);
-      insertedRecords.push(res.rows[0]);
+      const insertedReg = res.rows[0];
+      insertedRecords.push(insertedReg);
+
+      if (spotInvite?.id && insertedReg?.id) {
+        try {
+          await markSpotRegistrationUsed(query, spotInvite.id, insertedReg.id);
+        } catch (spotUpdateErr) {
+          console.warn('[Camp Register] Failed to mark spot registration used:', spotUpdateErr);
+        }
+      }
     }
 
     // 3.5 Auto-create student accounts for newly registered devotees & send Welcome Email

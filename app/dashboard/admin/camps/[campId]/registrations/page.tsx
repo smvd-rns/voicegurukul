@@ -213,6 +213,48 @@ export default function CampRegistrationsAdminPage() {
 
   // Super Admin Pass Transfer Modal State
   const [transferModalReg, setTransferModalReg] = useState<CampRegistration | null>(null);
+  const [extendingRegId, setExtendingRegId] = useState<string | null>(null);
+  const [extensionConfirmReg, setExtensionConfirmReg] = useState<CampRegistration | null>(null);
+
+  const handleToggleDateExtension = (reg: CampRegistration) => {
+    setExtensionConfirmReg(reg);
+  };
+
+  const confirmToggleDateExtension = async () => {
+    if (!extensionConfirmReg) return;
+    const reg = extensionConfirmReg;
+    const nextAllow = !Boolean((reg as any).extension_allowed);
+    setExtendingRegId(reg.id || null);
+    try {
+      const res = await fetch('/api/camps/allow-extension', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registrationId: reg.id, allow: nextAllow }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update extension permission');
+      }
+      setRegistrations((prev) =>
+        prev.map((r) => (r.id === reg.id ? { ...r, ...data.registration } : r))
+      );
+      if (nextAllow) {
+        toast.success(
+          data.emailSent
+            ? `Date extension enabled for ${reg.participant_name} & email sent!`
+            : `Date extension enabled for ${reg.participant_name}!`,
+          { duration: 4000 }
+        );
+      } else {
+        toast.success(`Date extension revoked for ${reg.participant_name}.`);
+      }
+      setExtensionConfirmReg(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update date extension');
+    } finally {
+      setExtendingRegId(null);
+    }
+  };
 
   const handleOpenPassTransfer = (reg: CampRegistration) => {
     setTransferModalReg(reg);
@@ -775,6 +817,8 @@ export default function CampRegistrationsAdminPage() {
           if (reg.payment_status !== 'processing') return false;
         } else if (selectedPayment === 'REFUNDED') {
           if (!reg.is_cancelled) return false;
+        } else if (selectedPayment === 'SPOT_REGISTRATION') {
+          if (!reg.is_spot_registration) return false;
         } else if (selectedPayment === 'INTER_TEMPLE_TRANSFER') {
           if (reg.payment_method !== 'INTER_TEMPLE_TRANSFER' && reg.payment_method !== 'ITT') return false;
         } else if (reg.payment_method !== selectedPayment) {
@@ -809,6 +853,8 @@ export default function CampRegistrationsAdminPage() {
           if (reg.payment_status !== 'processing') return false;
         } else if (selectedPayment === 'REFUNDED') {
           if (!reg.is_cancelled) return false;
+        } else if (selectedPayment === 'SPOT_REGISTRATION') {
+          if (!reg.is_spot_registration) return false;
         } else if (selectedPayment === 'INTER_TEMPLE_TRANSFER') {
           if (reg.payment_method !== 'INTER_TEMPLE_TRANSFER' && reg.payment_method !== 'ITT') return false;
         } else if (reg.payment_method !== selectedPayment) {
@@ -873,6 +919,8 @@ export default function CampRegistrationsAdminPage() {
         if (reg.payment_status !== 'processing') return false;
       } else if (selectedPayment === 'REFUNDED') {
         if (!reg.is_cancelled) return false;
+      } else if (selectedPayment === 'SPOT_REGISTRATION') {
+        if (!reg.is_spot_registration) return false;
       } else if (selectedPayment === 'INTER_TEMPLE_TRANSFER') {
         if (reg.payment_method !== 'INTER_TEMPLE_TRANSFER' && reg.payment_method !== 'ITT') return false;
       } else if (reg.payment_method !== selectedPayment) {
@@ -1821,6 +1869,7 @@ export default function CampRegistrationsAdminPage() {
       const row: Record<string, any> = {
         'S.No': idx + 1,
         'Participant Name': reg.participant_name,
+        'Registration Source': reg.is_spot_registration ? 'Spot Registration' : 'Regular',
         'Registration Status': reg.is_cancelled ? 'Cancelled' : 'Active',
         'WhatsApp': reg.whatsapp,
         'Email': reg.email,
@@ -2281,6 +2330,7 @@ export default function CampRegistrationsAdminPage() {
                   )}
                   <option value="PROCESSING">⏳ Pending ({processingCount})</option>
                   <option value="REFUNDED">💸 Refunded ({cancelledDevoteesCount})</option>
+                  <option value="SPOT_REGISTRATION">⚡ Spot Registration ({registrations.filter(r => r.is_spot_registration).length})</option>
                   <option value="INTER_TEMPLE_TRANSFER">🏛️ ISKCON to ISKCON Transfer</option>
                   <option value="RAZORPAY">Razorpay / UPI</option>
                   <option value="IDT">IDT Transfer (NVCC)</option>
@@ -2361,6 +2411,11 @@ export default function CampRegistrationsAdminPage() {
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
                               <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                                 <span>{reg.participant_name}</span>
+                                {reg.is_spot_registration && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[9px] font-black uppercase tracking-wide">
+                                    ⚡ Spot Reg
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setViewPassReg({
@@ -2397,6 +2452,30 @@ export default function CampRegistrationsAdminPage() {
                                       <ArrowRightLeft className="w-2.5 h-2.5 text-indigo-700" />
                                       <span>Transfer</span>
                                     </button>
+                                    {!reg.is_cancelled && ['completed', 'paid'].includes(String(reg.payment_status || '').toLowerCase()) && (
+                                      <button
+                                        type="button"
+                                        disabled={extendingRegId === reg.id}
+                                        onClick={() => handleToggleDateExtension(reg)}
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[9px] font-bold transition-all cursor-pointer shadow-2xs hover:scale-105 disabled:opacity-50 ${
+                                          (reg as any).extension_allowed
+                                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-400'
+                                            : 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-300'
+                                        }`}
+                                        title={
+                                          (reg as any).extension_allowed
+                                            ? 'Date Extension Enabled for this user (click to revoke)'
+                                            : 'Super Admin: Allow this devotee to extend their camp dates & notify by email'
+                                        }
+                                      >
+                                        {extendingRegId === reg.id ? (
+                                          <Loader2 className="w-2.5 h-2.5 animate-spin text-teal-700" />
+                                        ) : (
+                                          <Calendar className="w-2.5 h-2.5 text-teal-700" />
+                                        )}
+                                        <span>{(reg as any).extension_allowed ? 'Extend Allowed ✓' : 'Extend Date'}</span>
+                                      </button>
+                                    )}
                                   </>
                                 )}
                                 {reg.is_cancelled && (
@@ -2714,6 +2793,19 @@ export default function CampRegistrationsAdminPage() {
                                   <span className="text-[9.5px] text-emerald-700 font-bold flex items-center gap-1 mt-0.5">
                                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" /> Received in Full
                                   </span>
+                                  {(() => {
+                                    const rawHist = (reg as any).extension_history;
+                                    const hist = Array.isArray(rawHist) ? rawHist : (typeof rawHist === 'string' ? (() => { try { return JSON.parse(rawHist); } catch { return []; } })() : []);
+                                    const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_amount || 0), 0);
+                                    return extAmt > 0 ? (
+                                      <span
+                                        className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 mt-0.5 whitespace-nowrap"
+                                        title={`Includes ₹${extAmt.toLocaleString('en-IN')} from ${hist.length} camp date extension(s)`}
+                                      >
+                                        Extended (+₹{extAmt.toLocaleString('en-IN')})
+                                      </span>
+                                    ) : null;
+                                  })()}
                                   {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
                                     const surchargePct = Number(
                                       camp?.payment_config?.surcharge_percent ??
@@ -6885,6 +6977,123 @@ export default function CampRegistrationsAdminPage() {
           onTransferSuccess={handleTransferSuccess}
         />
       )}
+
+      {/* SUPER ADMIN DATE EXTENSION CONFIRMATION MODAL */}
+      {userAccess.isSuperAdmin && extensionConfirmReg && (() => {
+        const isRevoking = Boolean((extensionConfirmReg as any).extension_allowed);
+        const isSaving = extendingRegId === extensionConfirmReg.id;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => !isSaving && setExtensionConfirmReg(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={`px-5 py-4 text-white flex items-center justify-between ${
+                isRevoking
+                  ? 'bg-gradient-to-r from-rose-600 to-amber-600'
+                  : 'bg-gradient-to-r from-teal-600 to-emerald-600'
+              }`}>
+                <div className="flex items-center gap-2.5">
+                  <Calendar className="w-5 h-5 text-white/90" />
+                  <div>
+                    <h3 className="font-black text-base leading-tight">
+                      {isRevoking ? 'Revoke Date Extension' : 'Allow Camp Date Extension'}
+                    </h3>
+                    <p className="text-[11px] text-white/85 font-medium">
+                      {camp?.title || 'Super Admin Control'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => setExtensionConfirmReg(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs text-slate-700">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400 font-semibold">Participant</span>
+                    <span className="font-bold text-slate-900 text-right">{extensionConfirmReg.participant_name}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400 font-semibold">Email</span>
+                    <span className="font-semibold text-slate-700 text-right break-all">
+                      {extensionConfirmReg.email || 'No email on file'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400 font-semibold">Current Stay</span>
+                    <span className="font-semibold text-slate-800 text-right">
+                      {extensionConfirmReg.first_meal_date} ({extensionConfirmReg.first_meal_type}) → {extensionConfirmReg.last_meal_date} ({extensionConfirmReg.last_meal_type})
+                    </span>
+                  </div>
+                </div>
+
+                {isRevoking ? (
+                  <p className="text-slate-600 leading-relaxed">
+                    Are you sure you want to revoke date extension permission for{' '}
+                    <strong className="text-slate-900">{extensionConfirmReg.participant_name}</strong>?
+                    The <strong>Extend Dates</strong> button will be hidden from their <strong>My Passes</strong> page.
+                  </p>
+                ) : (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 space-y-1.5 leading-relaxed">
+                    <p>
+                      Enabling this will show the <strong>Extend Dates</strong> button exclusively on{' '}
+                      <strong>{extensionConfirmReg.participant_name}&apos;s</strong> pass in <strong>My Passes</strong>.
+                    </p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-emerald-800">
+                      <li>An email notification will be sent to <strong>{extensionConfirmReg.email || 'the user'}</strong>.</li>
+                      <li>Only meal dates/types can be updated; camp &amp; details stay locked.</li>
+                      <li>Late fee is automatically waived; extra charges are paid via Razorpay.</li>
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => setExtensionConfirmReg(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={confirmToggleDateExtension}
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-black flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50 ${
+                    isRevoking
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500'
+                  }`}
+                >
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{isRevoking ? 'Revoking...' : 'Enabling...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{isRevoking ? 'Revoke Permission' : 'Allow & Send Email'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* POC ATTENDEES LIST MODAL */}
       {selectedPocAttendees && (

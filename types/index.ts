@@ -697,6 +697,8 @@ export interface Camp {
   email_instructions?: string; // Custom instructions/announcement for registration emails
   email_links?: CampEmailLink[]; // Dynamic action links/buttons (WhatsApp groups, docs, videos, maps)
   share_announcement_config?: CampShareAnnouncementConfig; // Auto-generated circular share parameters
+  has_spot_registration_invite?: boolean;
+  spot_registration_invite_id?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -756,6 +758,9 @@ export interface CampRegistration {
   checked_in?: boolean;
   checked_in_at?: string;
   meals_served?: Record<string, boolean>;
+  is_spot_registration?: boolean;
+  spot_invited_by?: string;
+  spot_registration_id?: string;
   created_at?: string;
   updated_at?: string;
   current_temple?: string;
@@ -773,7 +778,7 @@ export interface CampAdminAllocation {
   id: string;
   user_id: string;
   camp_id: string;
-  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals';
+  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration';
   assigned_by?: string;
   notes?: string;
   created_at?: string;
@@ -782,6 +787,26 @@ export interface CampAdminAllocation {
   user_email?: string;
   user_phone?: string;
   camp_title?: string;
+}
+
+export interface CampSpotRegistration {
+  id: string;
+  camp_id: string;
+  user_id: string;
+  email: string;
+  invited_by?: string;
+  invited_by_name?: string;
+  user_name?: string;
+  user_phone?: string;
+  user_center?: string;
+  status: 'pending' | 'used' | 'revoked';
+  registration_id?: string;
+  notes?: string;
+  used_at?: string;
+  revoked_at?: string;
+  revoked_by?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface CampAuditTransaction {

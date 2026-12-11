@@ -44,6 +44,29 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
   const [isSubmittingSettle, setIsSubmittingSettle] = useState(false);
 
   const [copiedTxnId, setCopiedTxnId] = useState<string | null>(null);
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
+
+  const scrollToAuditOrder = (targetOrderId?: string) => {
+    if (!targetOrderId) return;
+    const performScroll = () => {
+      const el = document.getElementById(`audit-txn-${targetOrderId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedOrderId(targetOrderId);
+        setTimeout(() => {
+          setHighlightedOrderId((curr) => (curr === targetOrderId ? null : curr));
+        }, 2200);
+      }
+    };
+    if (!document.getElementById(`audit-txn-${targetOrderId}`)) {
+      setStatusFilter('all');
+      setMethodFilter('all');
+      setSearchTerm('');
+      setTimeout(performScroll, 80);
+    } else {
+      performScroll();
+    }
+  };
 
   const [reconcileForm, setReconcileForm] = useState({
     campId: camp.id,
@@ -220,6 +243,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
     let pendingTransfersCount = 0;
 
     for (const t of transactions) {
+      if ((t as any).is_extension_log) continue;
       const amt = Number(t.total_amount || 0);
       const isMissing = t.booking_status === 'missing_booking';
       const isConfirmed = t.booking_status === 'confirmed';
@@ -629,8 +653,15 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
               return (
                 <div
                   key={txn.txn_id || idx}
-                  className={`transition-colors ${
-                    isMissingBooking ? 'bg-rose-50/50 hover:bg-rose-50' : 'hover:bg-slate-50'
+                  id={txn.order_id ? `audit-txn-${txn.order_id}` : undefined}
+                  className={`transition-all duration-300 ${
+                    highlightedOrderId && txn.order_id === highlightedOrderId
+                      ? 'bg-amber-50/90 ring-2 ring-inset ring-indigo-500'
+                      : isMissingBooking
+                        ? 'bg-rose-50/50 hover:bg-rose-50'
+                        : (txn as any).is_extension_log
+                          ? 'bg-indigo-50/40 hover:bg-indigo-50/70 border-l-4 border-l-indigo-500'
+                          : 'hover:bg-slate-50'
                   }`}
                 >
                   {/* MOBILE VIEW CARD (<sm) */}
@@ -659,6 +690,16 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             <CheckCircle className="w-2.5 h-2.5 text-emerald-600" />
                             <span>CONFIRMED</span>
                           </span>
+                        )}
+                        {(txn as any).is_extension_log && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).parent_order_id)}
+                            title="Jump to original pass transaction"
+                            className="px-2 py-0.5 rounded-full text-[9px] font-black bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 shadow-2xs cursor-pointer transition-transform hover:scale-105"
+                          >
+                            PASS EXTENSION ↗
+                          </button>
                         )}
                         {isFailed && (
                           <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
@@ -777,6 +818,26 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             <span>CONFIRMED</span>
                           </span>
                         )}
+                        {(txn as any).is_extension_log && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).parent_order_id)}
+                            title="Jump to original pass transaction"
+                            className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 shadow-2xs cursor-pointer transition-transform hover:scale-105"
+                          >
+                            PASS EXTENSION ↗
+                          </button>
+                        )}
+                        {Array.isArray((txn as any).extensions) && (txn as any).extensions.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).extensions[(txn as any).extensions.length - 1]?.order_id)}
+                            title="Jump to extension payment transaction"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 flex items-center gap-1 cursor-pointer transition-transform hover:scale-105"
+                          >
+                            <span>DATE EXTENDED (+₹{(txn as any).extensions.reduce((s: number, e: any) => s + Number(e.extra_base_amount || 0), 0).toLocaleString('en-IN')}) ↗</span>
+                          </button>
+                        )}
                         {isFailed && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
                             FAILED ATTEMPT
@@ -813,6 +874,47 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                           <span>{copiedTxnId === txn.txn_id ? 'Copied' : 'Copy'}</span>
                         </button>
                       </div>
+                      {Array.isArray((txn as any).extensions) && (txn as any).extensions.length > 0 && (
+                        <div className="pt-0.5 space-y-0.5">
+                          {(txn as any).extensions.map((ext: any, eIdx: number) => (
+                            <div
+                              key={ext.order_id || eIdx}
+                              className="text-[11px] text-amber-900 flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                            >
+                              <span className="font-bold">↪ Ext #{eIdx + 1}:</span>
+                              <span className="font-semibold">
+                                +₹{Number(ext.extra_base_amount || 0).toLocaleString('en-IN')}
+                                {Number(ext.surcharge_amount || 0) > 0 ? ` (Paid ₹${Number(ext.amount || 0).toLocaleString('en-IN')})` : ''}
+                              </span>
+                              {ext.first_meal_date && ext.last_meal_date && (
+                                <span className="text-slate-600">
+                                  • {ext.first_meal_date} {ext.first_meal_type} → {ext.last_meal_date} {ext.last_meal_type}
+                                </span>
+                              )}
+                              {ext.payment_id && (
+                                <span className="font-mono text-slate-600">
+                                  • Pay: <code className="text-slate-800">{ext.payment_id}</code>
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {(txn as any).is_extension_log && (
+                        <div className="pt-0.5 text-[11px] text-indigo-900 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-bold">↪ Linked to Pass:</span>
+                          {(txn as any).parent_order_id && (
+                            <span className="font-mono text-slate-700">
+                              Order: <code className="text-slate-900">{(txn as any).parent_order_id}</code>
+                            </span>
+                          )}
+                          {(txn as any).extension_dates && (
+                            <span className="text-slate-600">
+                              • Stay: {(txn as any).extension_dates}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Right: Amount & Action Buttons */}
@@ -823,7 +925,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             ₹{Number(txn.total_amount || 0).toLocaleString('en-IN')}
                           </span>
                           <span className="text-[10px] text-slate-500 font-bold">
-                            Camp Fee
+                            {(txn as any).is_extension_log ? 'Extension Fee' : 'Camp Fee'}
                           </span>
                         </div>
                         {txn.payment_method === 'RAZORPAY' && Boolean((txn.gross_paid_amount || 0) > Number(txn.total_amount || 0) || txn.gateway_surcharge) ? (

@@ -41,6 +41,7 @@ import {
 } from '@/app/dashboard/admin/camps/actions';
 import CampPrasadamCard from '@/components/camps/CampPrasadamCard';
 import AdminCampQrScannerModal from '@/components/camps/AdminCampQrScannerModal';
+import CampDateExtensionModal from '@/components/camps/CampDateExtensionModal';
 import SearchableSelect from '@/components/ui/SearchableSelect';
 import PhoneInputWithCountry from '@/components/ui/PhoneInputWithCountry';
 import { validatePhoneNumber } from '@/lib/utils/phone-validation';
@@ -386,18 +387,20 @@ function CampDashboardContent() {
     const canRefunds = isSuper || isBoth || allRoles.includes('refunds');
     const canPrasadam = isSuper || isBoth || allRoles.includes('prasadam');
     const canPaymentApprovals = isSuper || isBoth || allRoles.includes('payment_approvals');
+    const canSpotRegistration = isSuper || isBoth || allRoles.includes('spot_registration');
 
     if (isBoth) {
       return {
         title: 'Full Camp Coordinator',
         pill: 'Full Coordinator',
         badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
-        desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally & refunds.',
+        desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
         canScan: true,
         canAttendance: true,
         canRefunds: true,
         canPrasadam: true,
         canPaymentApprovals: true,
+        canSpotRegistration: true,
       };
     }
 
@@ -407,6 +410,7 @@ function CampDashboardContent() {
       if (canPaymentApprovals && !labels.includes('Approvals')) labels.push('Approvals');
       if (canPrasadam && !labels.includes('Prasadam')) labels.push('Prasadam');
       if (canRefunds) labels.push('Refunds');
+      if (canSpotRegistration) labels.push('Spot Reg');
       if (allRoles.includes('scan_pass') && !canAttendance && !canPrasadam) labels.push('Scanner');
 
       const pillText = labels.length > 0 ? labels.join(' & ') : 'Multi-Role Staff';
@@ -420,6 +424,7 @@ function CampDashboardContent() {
         canRefunds,
         canPrasadam,
         canPaymentApprovals,
+        canSpotRegistration,
       };
     }
 
@@ -483,6 +488,20 @@ function CampDashboardContent() {
           canRefunds: false,
           canPrasadam: true,
           canPaymentApprovals: false,
+          canSpotRegistration: false,
+        };
+      case 'spot_registration':
+        return {
+          title: 'Spot Registration Desk',
+          pill: 'Spot Registration',
+          badgeClass: 'bg-rose-100 text-rose-900 border-rose-200',
+          desc: 'Allow specific existing platform users by email to register individually even after registration closes.',
+          canScan: false,
+          canAttendance: false,
+          canRefunds: false,
+          canPrasadam: false,
+          canPaymentApprovals: false,
+          canSpotRegistration: true,
         };
       case 'both':
       case 'super_admin':
@@ -491,12 +510,13 @@ function CampDashboardContent() {
           title: 'Full Camp Coordinator',
           pill: 'Full Coordinator',
           badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
-          desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally & refunds.',
+          desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
           canScan: true,
           canAttendance: true,
           canRefunds: true,
           canPrasadam: true,
           canPaymentApprovals: true,
+          canSpotRegistration: true,
         };
     }
   };
@@ -636,6 +656,7 @@ function CampDashboardContent() {
 
   // Ticket Modal State
   const [viewTicketReg, setViewTicketReg] = useState<any | null>(null);
+  const [extendModalReg, setExtendModalReg] = useState<any | null>(null);
 
   // Cancellation & Refund Modal State
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -722,6 +743,8 @@ function CampDashboardContent() {
                   camp_refund_config: r.camp_refund_config ?? cfg.refund_config,
                   camp_payment_config: r.camp_payment_config ?? cfg.payment_config,
                   camp_meal_pricing: r.camp_meal_pricing ?? cfg.meal_pricing,
+                  camp_accommodation_pricing: r.camp_accommodation_pricing ?? cfg.accommodation_pricing,
+                  camp_special_waivers: r.camp_special_waivers ?? cfg.special_waivers,
                 }
               : r;
           });
@@ -865,7 +888,11 @@ function CampDashboardContent() {
       ? String((userData as any).rounds)
       : (userData?.hierarchy?.rounds !== undefined && userData?.hierarchy?.rounds !== null ? String(userData.hierarchy.rounds) : '');
 
-    const isCampMgr = isCampManagerialUser(userData?.role, camp.payment_config?.allowed_managerial_roles);
+    const isSpotRegistrationMode = Boolean(
+      camp.has_spot_registration_invite &&
+      (camp.status === 'closed' || (camp.registration_deadline && new Date() > new Date(camp.registration_deadline)))
+    );
+    const isCampMgr = !isSpotRegistrationMode && isCampManagerialUser(userData?.role, camp.payment_config?.allowed_managerial_roles);
 
     // Auto-populate Attendee #1 with devotee profile from DB (for students only; managers select from center or enter manually)
     const initialFormData = {
@@ -1333,7 +1360,11 @@ useEffect(() => {
   }
 }, [selectedCamp, formData]);
 
-const isManager = isCampManagerialUser(userData?.role, selectedCamp?.payment_config?.allowed_managerial_roles);
+const isSpotRegistrationMode = Boolean(
+  selectedCamp?.has_spot_registration_invite &&
+  (selectedCamp.status === 'closed' || (selectedCamp.registration_deadline && new Date() > new Date(selectedCamp.registration_deadline)))
+);
+const isManager = !isSpotRegistrationMode && isCampManagerialUser(userData?.role, selectedCamp?.payment_config?.allowed_managerial_roles);
 const userRoles = Array.isArray(userData?.role) ? userData.role : [userData?.role];
 const isSuperAdmin = userRoles.some((r: any) => Number(r) === 8 || String(r) === 'super_admin');
 
@@ -1563,6 +1594,30 @@ const registeredTracksList = useMemo(() => {
   return Array.from(map.values());
 }, [scopedRegistrations, passCampFilter]);
 
+// Helper to resolve pass status & matching refund without leaking group/bulk refunds onto active/restored passes
+const resolveCampPassState = (reg: any, refunds: CampRefundRequest[]) => {
+  const paymentStatus = String(reg.payment_status || '').toLowerCase();
+  const isWaitingList = Boolean(reg.is_waiting_list || paymentStatus === 'waiting_list');
+  const isCompleted = !isWaitingList && (['completed', 'free', 'role_waiver'].includes(paymentStatus) || String(reg.payment_method || '').toUpperCase() === 'FREE');
+  const isExplicitlyCancelled = Boolean(reg.is_cancelled || paymentStatus === 'refunded' || paymentStatus === 'cancelled');
+
+  // Only link a refund request if this specific registration is cancelled
+  const refund = isExplicitlyCancelled
+    ? refunds.find((ref) => {
+        if (Array.isArray(ref.cancelled_registrations) && ref.cancelled_registrations.length > 0) {
+          return ref.cancelled_registrations.some((cr: any) => cr.reg_id === reg.id);
+        }
+        return ref.registration_id === reg.id || (Boolean(reg.group_id) && ref.group_id === reg.group_id);
+      })
+    : undefined;
+
+  const isCancelled = Boolean(isExplicitlyCancelled || refund?.status === 'refunded');
+  const isPendingRefund = Boolean(refund?.status === 'pending');
+  const isPendingApproval = !isCompleted && !isCancelled && !isWaitingList;
+
+  return { paymentStatus, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval, refund };
+};
+
 // 3. Cascading Status Counts: Dynamically scoped by both Main Camp and Sub-Camp
 const passStatusCounts = useMemo(() => {
   let list = scopedRegistrations;
@@ -1579,15 +1634,7 @@ const passStatusCounts = useMemo(() => {
   let cancelled = 0;
 
   list.forEach((reg) => {
-    const refund = userRefunds.find(
-      (ref) => ref.registration_id === reg.id || ref.group_id === reg.group_id
-    );
-    const paymentStatus = String(reg.payment_status || '').toLowerCase();
-    const isWaitingList = Boolean(reg.is_waiting_list || paymentStatus === 'waiting_list');
-    const isCompleted = !isWaitingList && (['completed', 'free', 'role_waiver'].includes(paymentStatus) || String((reg as any).payment_method || '').toUpperCase() === 'FREE');
-    const isCancelled = Boolean(reg.is_cancelled || paymentStatus === 'refunded' || refund?.status === 'refunded');
-    const isPendingRefund = refund?.status === 'pending';
-    const isPendingApproval = !isCompleted && !isCancelled && !isWaitingList;
+    const { isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
 
     if (isCancelled) {
       cancelled++;
@@ -1618,15 +1665,7 @@ const displayedRegistrations = useMemo(() => {
   // 2. Status filter ('all' | 'confirmed' | 'pending' | 'cancelled')
   if (passStatusFilter !== 'all') {
     list = list.filter((reg) => {
-      const refund = userRefunds.find(
-        (ref) => ref.registration_id === reg.id || ref.group_id === reg.group_id
-      );
-      const paymentStatus = String(reg.payment_status || '').toLowerCase();
-      const isWaitingList = Boolean(reg.is_waiting_list || paymentStatus === 'waiting_list');
-      const isCompleted = !isWaitingList && (['completed', 'free', 'role_waiver'].includes(paymentStatus) || String((reg as any).payment_method || '').toUpperCase() === 'FREE');
-      const isCancelled = Boolean(reg.is_cancelled || paymentStatus === 'refunded' || refund?.status === 'refunded');
-      const isPendingRefund = refund?.status === 'pending';
-      const isPendingApproval = !isCompleted && !isCancelled && !isWaitingList;
+      const { isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
 
       if (passStatusFilter === 'cancelled') return isCancelled;
       if (passStatusFilter === 'waiting_list') return isWaitingList && !isCancelled;
@@ -3304,7 +3343,9 @@ return (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {visibleActiveCamps.map((camp) => {
                 const deadlinePassed = camp.registration_deadline && new Date() > new Date(camp.registration_deadline);
-                const notStarted = camp.registration_start_date && new Date() < new Date(camp.registration_start_date);
+                const hasSpotInvite = Boolean(camp.has_spot_registration_invite);
+                const isSpotUnlocked = hasSpotInvite && (Boolean(deadlinePassed) || camp.status === 'closed');
+                const notStarted = !hasSpotInvite && camp.registration_start_date && new Date() < new Date(camp.registration_start_date);
                 const isLateFeeActive = Boolean(camp.late_fee_start_date && Number(camp.late_fee) > 0 && new Date() >= new Date(camp.late_fee_start_date));
                 const posterUrl = getThumbnailUrl(camp.poster_url) || camp.poster_url;
 
@@ -3502,7 +3543,7 @@ return (
                           <span>Explore Camp</span>
                         </button>
 
-                        {deadlinePassed ? (
+                        {deadlinePassed && !hasSpotInvite ? (
                           <div className="py-2.5 px-2 bg-gray-100 text-gray-500 rounded-xl text-center font-bold text-xs flex items-center justify-center">
                             Closed
                           </div>
@@ -3514,9 +3555,13 @@ return (
                           <button
                             type="button"
                             onClick={() => handleSelectCampForRegistration(camp)}
-                            className="py-2.5 px-2 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-center font-black text-xs shadow-md shadow-emerald-700/20 transition-all flex items-center justify-center gap-1 cursor-pointer hover:scale-[1.02]"
+                            className={`py-2.5 px-2 text-white rounded-xl text-center font-black text-xs shadow-md transition-all flex items-center justify-center gap-1 cursor-pointer hover:scale-[1.02] ${
+                              isSpotUnlocked
+                                ? 'bg-gradient-to-r from-rose-600 via-amber-600 to-rose-700 hover:from-rose-700 hover:to-amber-700 shadow-rose-700/20'
+                                : 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-700/20'
+                            }`}
                           >
-                            <span>Register</span>
+                            <span>{isSpotUnlocked ? 'Spot Register' : 'Register'}</span>
                             <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                           </button>
                         )}
@@ -3878,17 +3923,7 @@ return (
           ) : (
             <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3.5 sm:gap-4">
               {displayedRegistrations.map((reg) => {
-                const refund = userRefunds.find(
-                  (ref) => ref.registration_id === reg.id ||
-                    ref.group_id === reg.group_id ||
-                    (Array.isArray(ref.cancelled_registrations) && ref.cancelled_registrations.some((cr: any) => cr.reg_id === reg.id))
-                );
-                const paymentStatus = String(reg.payment_status || '').toLowerCase();
-                const isWaitingList = Boolean(reg.is_waiting_list || paymentStatus === 'waiting_list');
-                const isCompleted = !isWaitingList && (['completed', 'free', 'role_waiver'].includes(paymentStatus) || String((reg as any).payment_method || '').toUpperCase() === 'FREE');
-                const isCancelled = Boolean(reg.is_cancelled || paymentStatus === 'refunded' || paymentStatus === 'cancelled' || refund?.status === 'refunded');
-                const isPendingRefund = Boolean(refund?.status === 'pending');
-                const isPendingApproval = !isCompleted && !isCancelled && !isWaitingList;
+                const { refund, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
                 const tokenNumber = (reg as any).serial_no || (reg as any).token_no || 1;
 
                 // Dynamic Theme: Cancelled -> Light Red / Off-Red; Waiting List -> Royal Purple; Pending -> Warm Amber/Yellow; Confirmed -> Subcamp
@@ -4040,6 +4075,19 @@ return (
                                 ₹{reg.late_fee} Late Fee
                               </span>
                             )}
+                            {(() => {
+                              const rawHist = (reg as any).extension_history;
+                              const hist = Array.isArray(rawHist) ? rawHist : (typeof rawHist === 'string' ? (() => { try { return JSON.parse(rawHist); } catch { return []; } })() : []);
+                              const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_amount || 0), 0);
+                              return extAmt > 0 ? (
+                                <span
+                                  className="text-[8.5px] sm:text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 whitespace-nowrap"
+                                  title={`Includes ₹${extAmt.toLocaleString('en-IN')} paid for extending camp dates`}
+                                >
+                                  Extended (+₹{extAmt.toLocaleString('en-IN')})
+                                </span>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
 
@@ -4057,6 +4105,17 @@ return (
                             >
                               <Ticket className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                               <span>Waiting List Pass</span>
+                            </button>
+                          )}
+                          {isCompleted && !isCancelled && Boolean((reg as any).extension_allowed) && (
+                            <button
+                              type="button"
+                              onClick={() => setExtendModalReg(reg)}
+                              className="px-2.5 py-1 sm:px-3 sm:py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white font-black rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs transition-all flex items-center gap-1 sm:gap-1.5 cursor-pointer shadow-md hover:shadow-lg hover:scale-[1.02]"
+                              title="Extend your camp dates and pay only the extra difference (no late fee)"
+                            >
+                              <Calendar className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                              <span>Extend Dates</span>
                             </button>
                           )}
                           {isCompleted && !isCancelled && (
@@ -4292,6 +4351,16 @@ return (
                           >
                             <Undo2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                             <span className="truncate">Refunds Desk</span>
+                          </Link>
+                        )}
+
+                        {meta.canSpotRegistration && (
+                          <Link
+                            href={`/dashboard/camp/spot-registration/${camp.id}`}
+                            className="py-1.5 sm:py-2 px-2 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs flex items-center justify-center gap-1 border border-rose-300 shadow-2xs transition-all text-center"
+                          >
+                            <UserPlus className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span className="truncate">Spot Registration</span>
                           </Link>
                         )}
                       </div>
@@ -7729,6 +7798,14 @@ return (
       onClose={() => setShareCamp(null)}
       camp={shareCamp}
       isSuperAdmin={isSuperAdmin}
+    />
+
+    {/* Camp Date Extension Modal (Only available when Super Admin enables it on a specific pass) */}
+    <CampDateExtensionModal
+      isOpen={Boolean(extendModalReg)}
+      onClose={() => setExtendModalReg(null)}
+      registration={extendModalReg}
+      onExtensionSuccess={fetchUserRegistrations}
     />
   </>
 );
