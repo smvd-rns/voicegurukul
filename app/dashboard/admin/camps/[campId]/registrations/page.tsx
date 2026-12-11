@@ -31,6 +31,7 @@ import {
   rejectCampRegistrationAction,
   getCampRefundRequestsAction,
   processCampRefundAction,
+  restoreCancelledCampPassAction,
   getCampUserAccessAction,
   superAdminUpdateCampRegistrationAction,
   verifyAndApproveCampBatchAction,
@@ -198,6 +199,10 @@ export default function CampRegistrationsAdminPage() {
   // View Receipt Modal State
   const [viewRefundReceipt, setViewRefundReceipt] = useState<CampRefundRequest | null>(null);
   const [copiedRefundInfo, setCopiedRefundInfo] = useState(false);
+
+  // Manage / Restore Cancelled Passes Modal State (supports single or bulk partial restore)
+  const [manageRefundPassesModal, setManageRefundPassesModal] = useState<CampRefundRequest | null>(null);
+  const [restoringRegId, setRestoringRegId] = useState<string | null>(null);
 
   // Super Admin Emergency Edit Modal State
   const [editModalReg, setEditModalReg] = useState<CampRegistration | null>(null);
@@ -513,6 +518,57 @@ export default function CampRegistrationsAdminPage() {
       }
     } catch (err: any) {
       toast.error(err.message || 'Failed to reopen refund request');
+    }
+  };
+
+  const handleRestoreCancelledPass = async (
+    refund: CampRefundRequest,
+    regId: string,
+    participantName: string
+  ) => {
+    const isAlreadyRefunded = refund.status === 'refunded';
+    const confirmMsg = isAlreadyRefunded
+      ? `WARNING: This refund was already marked as Money Transferred.\n\nAre you sure you want to restore "${participantName}"'s pass back to VALID?`
+      : `Restore "${participantName}"'s cancelled pass back to a VALID active pass?`;
+
+    if (!confirm(confirmMsg)) {
+      return;
+    }
+
+    setRestoringRegId(regId);
+    try {
+      const res = await restoreCancelledCampPassAction(refund.id, [regId], {
+        allowRefunded: isAlreadyRefunded,
+      });
+
+      if (res.success && res.refundRequest) {
+        const updatedReq = {
+          ...refund,
+          ...res.refundRequest,
+        } as CampRefundRequest;
+
+        setRefundRequests(prev =>
+          prev.map(r => r.id === refund.id ? updatedReq : r)
+        );
+        if (manageRefundPassesModal?.id === refund.id) {
+          if (res.remainingCount === 0) {
+            setManageRefundPassesModal(null);
+          } else {
+            setManageRefundPassesModal(updatedReq);
+          }
+        }
+        if (viewRefundReceipt?.id === refund.id) {
+          setViewRefundReceipt(updatedReq);
+        }
+        loadData();
+        toast.success(`Pass restored for ${participantName}`);
+      } else {
+        toast.error(res.error || 'Failed to restore pass');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to restore pass');
+    } finally {
+      setRestoringRegId(null);
     }
   };
 
@@ -1027,8 +1083,10 @@ export default function CampRegistrationsAdminPage() {
       const matchPasscode = (origPay.passcode || '').toLowerCase().includes(q);
       const matchTxnRef = (origPay.txnRef || '').toLowerCase().includes(q);
       const matchPayId = (origPay.paymentId || '').toLowerCase().includes(q);
+      const matchCenter = (origPay.voiceName || '').toLowerCase().includes(q) || (origPay.parentTemple || '').toLowerCase().includes(q);
+      const matchCancelledBy = (r.breakdown?.cancelled_by_name || '').toLowerCase().includes(q) || (r.breakdown?.cancelled_by_role || '').toLowerCase().includes(q);
 
-      if (!matchPoc && !matchContact && !matchEmail && !matchUpi && !matchBank && !matchAttendees && !matchMethod && !matchDeduction && !matchPasscode && !matchTxnRef && !matchPayId) {
+      if (!matchPoc && !matchContact && !matchEmail && !matchUpi && !matchBank && !matchAttendees && !matchMethod && !matchDeduction && !matchPasscode && !matchTxnRef && !matchPayId && !matchCenter && !matchCancelledBy) {
         return false;
       }
     }
@@ -2898,15 +2956,21 @@ export default function CampRegistrationsAdminPage() {
                         const isPending = req.status === 'pending';
                         const isRefunded = req.status === 'refunded';
                         const isRejected = req.status === 'rejected';
+                        const isAllReverted = Boolean(isRejected && req.breakdown?.all_reverted);
+                        const origPay = getRefundOriginalPayment(req);
 
-                        const attendeeCount = Array.isArray(req.cancelled_registrations) ? req.cancelled_registrations.length : 1;
-                        const attendeeNames = Array.isArray(req.cancelled_registrations)
-                          ? req.cancelled_registrations.map((cr: any) => cr.participant_name).join(', ')
-                          : req.poc_name;
+                        const cancelledList = Array.isArray(req.cancelled_registrations) ? req.cancelled_registrations : [];
+                        const attendeeCount = cancelledList.length;
+                        const attendeeNames = cancelledList.length > 0
+                          ? cancelledList.map((cr: any) => cr.participant_name).join(', ')
+                          : (isAllReverted ? 'All passes restored to valid' : req.poc_name);
+                        const revertedCount = Array.isArray(req.breakdown?.reverted_passes) ? req.breakdown.reverted_passes.length : 0;
+                        const cancelledByName = req.breakdown?.cancelled_by_name;
+                        const cancelledByRole = req.breakdown?.cancelled_by_role;
 
                         return (
                           <tr key={req.id} className="hover:bg-slate-50/70 transition-colors">
-                            {/* Devotee / POC */}
+                            {/* Devotee / POC & Center */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-4">
                               <div className="font-bold text-slate-900">{req.poc_name}</div>
                               <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
@@ -2916,12 +2980,26 @@ export default function CampRegistrationsAdminPage() {
                               <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
                                 {req.email}
                               </div>
+                              {(origPay.voiceName || origPay.parentTemple) && (
+                                <div className="mt-1 flex flex-wrap items-center gap-1">
+                                  {origPay.voiceName && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold truncate max-w-[150px]" title={`Center: ${origPay.voiceName}`}>
+                                      <Building2 className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                                      <span className="truncate">{origPay.voiceName}</span>
+                                    </span>
+                                  )}
+                                  {origPay.parentTemple && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-medium truncate max-w-[140px]" title={`Temple: ${origPay.parentTemple}`}>
+                                      {origPay.parentTemple}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </td>
 
                             {/* Original Payment */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
                               {(() => {
-                                const origPay = getRefundOriginalPayment(req);
                                 if (origPay.isIdt) {
                                   return (
                                     <div className="space-y-0.5">
@@ -3019,16 +3097,44 @@ export default function CampRegistrationsAdminPage() {
 
                             {/* Cancellation Details */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                              <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap mb-0.5">
-                                {req.cancellation_type === 'PARTIAL_ATTENDEES'
-                                  ? `${attendeeCount} Batch Devotee(s)`
-                                  : req.cancellation_type === 'PARTIAL_DAYS'
-                                    ? 'Modified Days / Itinerary'
-                                    : 'Full Cancellation'}
-                              </span>
-                              <div className="text-[11px] text-slate-600 font-medium line-clamp-2 max-w-[200px]" title={attendeeNames}>
+                              <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap">
+                                  {req.cancellation_type === 'PARTIAL_ATTENDEES'
+                                    ? `${attendeeCount} Batch Devotee(s)`
+                                    : req.cancellation_type === 'PARTIAL_DAYS'
+                                      ? 'Modified Days / Itinerary'
+                                      : 'Full Cancellation'}
+                                </span>
+                                {revertedCount > 0 && (
+                                  <span className="inline-block px-1.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[9.5px] font-bold whitespace-nowrap">
+                                    {revertedCount} Restored
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-600 font-medium line-clamp-2 max-w-[210px]" title={attendeeNames}>
                                 {attendeeNames}
                               </div>
+                              {cancelledByName && (
+                                <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1">
+                                  <span className="text-slate-400">Cancelled by:</span>
+                                  <span className="font-semibold text-slate-700">{cancelledByName}</span>
+                                  {cancelledByRole && (
+                                    <span className="px-1 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-bold">
+                                      {cancelledByRole}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {attendeeCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setManageRefundPassesModal(req)}
+                                  className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  <span>{attendeeCount > 1 ? `Manage / Restore (${attendeeCount})` : 'Restore Pass'}</span>
+                                </button>
+                              )}
                             </td>
 
                             {/* Reason */}
@@ -3124,6 +3230,11 @@ export default function CampRegistrationsAdminPage() {
                                     </div>
                                   )}
                                 </div>
+                              ) : isAllReverted ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-300 font-bold text-[10px]">
+                                  <CheckCircle2 className="w-3 h-3 text-teal-600" />
+                                  <span>Passes Restored</span>
+                                </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 border border-rose-300 font-bold text-[10px]">
                                   <X className="w-3 h-3 text-rose-600" />
@@ -3136,6 +3247,24 @@ export default function CampRegistrationsAdminPage() {
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
                               {isPending ? (
                                 <div className="flex items-center justify-end gap-1.5">
+                                  {attendeeCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (attendeeCount === 1 && cancelledList[0]?.reg_id) {
+                                          handleRestoreCancelledPass(req, cancelledList[0].reg_id, cancelledList[0].participant_name || req.poc_name);
+                                        } else {
+                                          setManageRefundPassesModal(req);
+                                        }
+                                      }}
+                                      disabled={restoringRegId !== null}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] transition-all cursor-pointer disabled:opacity-50"
+                                      title={attendeeCount > 1 ? 'Restore individual pass(es) from this bulk cancellation' : 'Revert cancelled pass back to valid'}
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      <span>{attendeeCount > 1 ? 'Restore' : 'Restore Pass'}</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handleOpenPayoutModal(req, 'refund')}
@@ -3157,6 +3286,17 @@ export default function CampRegistrationsAdminPage() {
                                 </div>
                               ) : isRefunded ? (
                                 <div className="flex items-center justify-end gap-1.5">
+                                  {attendeeCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setManageRefundPassesModal(req)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                      title="Restore cancelled pass(es) back to valid"
+                                    >
+                                      <RotateCcw className="w-3 h-3 text-indigo-600" />
+                                      <span>Restore Pass</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => setViewRefundReceipt(req)}
@@ -5335,6 +5475,176 @@ export default function CampRegistrationsAdminPage() {
           </div>
         </div>
       )}
+
+      {/* MANAGE / RESTORE CANCELLED PASSES MODAL (Single or Bulk Partial Restore) */}
+      {manageRefundPassesModal && (() => {
+        const origPay = getRefundOriginalPayment(manageRefundPassesModal);
+        const cancelledList = Array.isArray(manageRefundPassesModal.cancelled_registrations)
+          ? manageRefundPassesModal.cancelled_registrations
+          : [];
+        const revertedPasses = Array.isArray(manageRefundPassesModal.breakdown?.reverted_passes)
+          ? manageRefundPassesModal.breakdown.reverted_passes
+          : [];
+        const cancelledByName = manageRefundPassesModal.breakdown?.cancelled_by_name;
+        const cancelledByRole = manageRefundPassesModal.breakdown?.cancelled_by_role;
+        const isAlreadyRefunded = manageRefundPassesModal.status === 'refunded';
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                    <RotateCcw className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      Manage &amp; Restore Cancelled Passes
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Revert an individual attendee pass back to valid without affecting others in the batch.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManageRefundPassesModal(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 text-xs">
+                {/* Summary Header */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 grid grid-cols-2 gap-2.5">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Devotee / POC</span>
+                    <span className="font-bold text-slate-900">{manageRefundPassesModal.poc_name}</span>
+                    <span className="text-[11px] text-slate-500 block">{manageRefundPassesModal.poc_contact}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Center &amp; Temple</span>
+                    <span className="font-bold text-indigo-800 block">
+                      {origPay.voiceName || 'Center not recorded'}
+                    </span>
+                    {origPay.parentTemple && (
+                      <span className="text-[11px] text-slate-500 block">{origPay.parentTemple}</span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Cancelled By</span>
+                    <span className="font-semibold text-slate-800">
+                      {cancelledByName || manageRefundPassesModal.poc_name}
+                    </span>
+                    {cancelledByRole && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 text-[9.5px] font-bold">
+                        {cancelledByRole}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Current Refund Due</span>
+                    <span className="font-black text-amber-700 text-sm">
+                      ₹{Number(manageRefundPassesModal.refund_amount || 0).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-[10px] text-slate-400 ml-1.5">
+                      ({manageRefundPassesModal.status})
+                    </span>
+                  </div>
+                </div>
+
+                {isAlreadyRefunded && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Note:</strong> This refund request is already marked as <strong>Money Transferred</strong>. Restoring a pass will re-activate that devotee&apos;s pass and deduct their amount from this refund record.
+                    </span>
+                  </div>
+                )}
+
+                {/* Cancelled Attendees List */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Cancelled Attendees ({cancelledList.length})
+                    </span>
+                  </div>
+                  {cancelledList.length === 0 ? (
+                    <div className="p-4 text-center rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-semibold">
+                      All cancelled passes in this request have been restored.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                      {cancelledList.map((cr: any, idx: number) => {
+                        const isRestoringThis = restoringRegId === cr.reg_id;
+                        const attendeeCenter = cr.voice_name || origPay.voiceName;
+                        return (
+                          <div key={cr.reg_id || idx} className="p-3 bg-white flex items-center justify-between gap-3 hover:bg-slate-50/70">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">{cr.participant_name}</div>
+                              <div className="text-[10.5px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                {cr.camp_track && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                                    {cr.camp_track}
+                                  </span>
+                                )}
+                                {attendeeCenter && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
+                                    {attendeeCenter}
+                                  </span>
+                                )}
+                                <span>
+                                  Paid: ₹{Number(cr.actual_paid ?? cr.original_total ?? 0).toLocaleString('en-IN')}
+                                </span>
+                                <span>•</span>
+                                <span className="font-bold text-amber-700">
+                                  Refund: ₹{Number(cr.refund_amount || 0).toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={restoringRegId !== null || !cr.reg_id}
+                              onClick={() => handleRestoreCancelledPass(manageRefundPassesModal, cr.reg_id, cr.participant_name)}
+                              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className={`w-3.5 h-3.5 ${isRestoringThis ? 'animate-spin' : ''}`} />
+                              <span>{isRestoringThis ? 'Restoring...' : 'Restore Pass'}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Previously Restored Passes History */}
+                {revertedPasses.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-teal-700 block">
+                      Previously Restored from This Request ({revertedPasses.length})
+                    </span>
+                    <div className="space-y-1">
+                      {revertedPasses.map((rp: any, i: number) => (
+                        <div key={rp.reg_id || i} className="px-3 py-2 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center justify-between text-[11px]">
+                          <div>
+                            <span className="font-bold text-teal-900">{rp.participant_name}</span>
+                            <span className="text-teal-700 ml-2">by {rp.reverted_by}</span>
+                          </div>
+                          <span className="text-[10px] text-teal-600 font-medium">
+                            {rp.reverted_at ? new Date(rp.reverted_at).toLocaleDateString('en-IN') : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ITT / IDT VIEW DETAILS MODAL */}
       {viewDetailsReg && (

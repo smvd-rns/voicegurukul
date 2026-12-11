@@ -587,10 +587,14 @@ export interface CampRefundRequest {
     participant_name: string;
     camp_track: string;
     original_total: number;
+    actual_paid?: number;
     base_cost: number;
     meal_cost: number;
     acc_cost: number;
+    late_fee?: number;
     refund_amount: number;
+    voice_name?: string | null;
+    parent_temple?: string | null;
   }[];
   original_total_amount: number;
   refund_amount: number;
@@ -598,8 +602,22 @@ export interface CampRefundRequest {
     base_fee_refund: number;
     meal_refund: number;
     acc_refund: number;
+    late_fee?: number;
+    base_refund_percent?: number;
     non_refundable_fee?: number;
     tier_label?: string;
+    cancelled_by_user_id?: string | null;
+    cancelled_by_name?: string | null;
+    cancelled_by_email?: string | null;
+    cancelled_by_role?: string | null;
+    reverted_passes?: {
+      reg_id: string;
+      participant_name: string;
+      reverted_by: string;
+      reverted_at: string;
+      refund_amount: number;
+    }[];
+    all_reverted?: boolean;
   };
   payout_type: 'UPI' | 'BANK';
   upi_id?: string;

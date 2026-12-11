@@ -1234,11 +1234,13 @@ export async function cancelPendingIdtRegistrationAction(
     };
     let authUserEmail = '';
     let authUserPhone = '';
+    let authUserName = '';
 
     if (resolvedUserId) {
       try {
-        const uRes = await query('SELECT id, email, phone, role FROM users WHERE id = $1', [resolvedUserId]);
+        const uRes = await query('SELECT id, name, email, phone, role FROM users WHERE id = $1', [resolvedUserId]);
         const dbUser = uRes.rows[0];
+        authUserName = (dbUser?.name || '').trim();
         authUserEmail = (dbUser?.email || callerUser?.email || '').trim().toLowerCase();
         authUserPhone = (dbUser?.phone || '').replace(/\D/g, '').slice(-10);
 
@@ -1539,6 +1541,170 @@ export async function processCampRefundAction(
     return { success: true, refundRequest: refundReq as CampRefundRequest };
   } catch (error: any) {
     console.error('processCampRefundAction error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Restore / revert one or more cancelled passes back to valid ('completed', is_cancelled = false)
+ * from a single or bulk refund request, recalculating the remaining refund amount.
+ */
+export async function restoreCancelledCampPassAction(
+  refundRequestId: string,
+  regIdsToRestore: string[],
+  options?: { allowRefunded?: boolean; reason?: string }
+) {
+  try {
+    const { user, isSuperAdmin, isHigherAdmin, campAllocations } = await verifyAdminAuth();
+
+    if (!regIdsToRestore || regIdsToRestore.length === 0) {
+      return { success: false, error: 'Please select at least one attendee pass to restore.' };
+    }
+
+    const reqRes = await query('SELECT * FROM camp_refund_requests WHERE id = $1', [refundRequestId]);
+    if (reqRes.rows.length === 0) {
+      return { success: false, error: 'Refund request record not found.' };
+    }
+    const refundReq = reqRes.rows[0];
+    const campId = refundReq.camp_id;
+
+    if (!isSuperAdmin && !isHigherAdmin) {
+      const hasPerm = campAllocations.some(a => a.camp_id === campId && ['refunds', 'both'].includes(a.permission_type));
+      if (!hasPerm) {
+        return { success: false, error: 'Forbidden: Refunds desk permission required to restore cancelled passes for this camp.' };
+      }
+    }
+
+    if (refundReq.status === 'refunded' && !options?.allowRefunded) {
+      return {
+        success: false,
+        error: 'This refund was already marked as Money Transferred. Confirm override to restore the pass.'
+      };
+    }
+
+    const adminIdentifier = user.email || user.id;
+    const currentList: any[] = Array.isArray(refundReq.cancelled_registrations) ? refundReq.cancelled_registrations : [];
+    const restoreSet = new Set(regIdsToRestore);
+
+    const toRestore = currentList.filter(cr => cr?.reg_id && restoreSet.has(cr.reg_id));
+    const remaining = currentList.filter(cr => !cr?.reg_id || !restoreSet.has(cr.reg_id));
+
+    if (toRestore.length === 0) {
+      return { success: false, error: 'Selected attendee(s) were not found in this cancellation request.' };
+    }
+
+    const restoredRegIds = toRestore.map(cr => cr.reg_id);
+
+    // 1. Restore only the selected registrations back to valid active passes
+    await query(
+      `UPDATE camp_registrations
+       SET is_cancelled = false,
+           cancellation_id = null,
+           cancellation_reason = null,
+           cancelled_at = null,
+           payment_status = 'completed',
+           updated_at = NOW()
+       WHERE id = ANY($1::uuid[]) AND camp_id = $2`,
+      [restoredRegIds, campId]
+    );
+
+    // 2. Recalculate remaining refund totals & breakdown
+    const existingBreakdown = (refundReq.breakdown && typeof refundReq.breakdown === 'object') ? refundReq.breakdown : {};
+    const prevReverted: any[] = Array.isArray(existingBreakdown.reverted_passes) ? existingBreakdown.reverted_passes : [];
+    const nowIso = new Date().toISOString();
+    const newRevertedEntries = toRestore.map(cr => ({
+      reg_id: cr.reg_id,
+      participant_name: cr.participant_name || 'Devotee',
+      reverted_by: adminIdentifier,
+      reverted_at: nowIso,
+      refund_amount: Number(cr.refund_amount || 0),
+    }));
+
+    const newOriginalTotal = remaining.reduce(
+      (sum, cr) => sum + Number(cr.actual_paid ?? cr.original_total ?? 0),
+      0
+    );
+    const newRefundAmount = remaining.reduce(
+      (sum, cr) => sum + Number(cr.refund_amount ?? 0),
+      0
+    );
+
+    const basePercent = Number(existingBreakdown.base_refund_percent ?? 100);
+    const newBaseRefund = remaining.reduce(
+      (sum, cr) => sum + Math.round(Number(cr.base_cost || 0) * (basePercent / 100)),
+      0
+    );
+    const newMealRefund = remaining.reduce(
+      (sum, cr) => sum + Math.round(Number(cr.meal_cost || 0) * (basePercent / 100)),
+      0
+    );
+    const newAccRefund = remaining.reduce(
+      (sum, cr) => sum + Math.round(Number(cr.acc_cost || 0) * (basePercent / 100)),
+      0
+    );
+    const newLateFee = remaining.reduce(
+      (sum, cr) => sum + Number(cr.late_fee || 0),
+      0
+    );
+
+    const restoredNames = toRestore.map(cr => cr.participant_name).filter(Boolean).join(', ');
+    const restoreNote = `Restored pass for ${restoredNames} by ${adminIdentifier}${options?.reason ? ` (${options.reason.trim()})` : ''}`;
+    const combinedNotes = refundReq.admin_notes
+      ? `${refundReq.admin_notes} | ${restoreNote}`
+      : restoreNote;
+
+    const allReverted = remaining.length === 0;
+    const updatedBreakdown = {
+      ...existingBreakdown,
+      base_fee_refund: allReverted ? 0 : Math.min(newBaseRefund, newRefundAmount),
+      meal_refund: allReverted ? 0 : newMealRefund,
+      acc_refund: allReverted ? 0 : newAccRefund,
+      late_fee: allReverted ? 0 : newLateFee,
+      reverted_passes: [...prevReverted, ...newRevertedEntries],
+      all_reverted: allReverted,
+    };
+
+    const nextStatus = allReverted ? 'rejected' : refundReq.status;
+    const nextCancellationType = remaining.length > 0 && refundReq.cancellation_type === 'FULL'
+      ? 'PARTIAL_ATTENDEES'
+      : refundReq.cancellation_type;
+
+    const updateRes = await query(
+      `UPDATE camp_refund_requests
+       SET cancelled_registrations = $1::jsonb,
+           original_total_amount = $2,
+           refund_amount = $3,
+           breakdown = $4::jsonb,
+           status = $5,
+           cancellation_type = $6,
+           admin_notes = $7,
+           processed_by = CASE WHEN $5 = 'rejected' THEN $8 ELSE processed_by END,
+           updated_at = NOW()
+       WHERE id = $9
+       RETURNING *`,
+      [
+        JSON.stringify(remaining),
+        newOriginalTotal,
+        newRefundAmount,
+        JSON.stringify(updatedBreakdown),
+        nextStatus,
+        nextCancellationType,
+        combinedNotes,
+        adminIdentifier,
+        refundRequestId
+      ]
+    );
+
+    revalidatePath(`/dashboard/admin/camps/${campId}/registrations`);
+    revalidatePath('/dashboard/camp');
+    return {
+      success: true,
+      restoredCount: toRestore.length,
+      remainingCount: remaining.length,
+      refundRequest: updateRes.rows[0] as CampRefundRequest
+    };
+  } catch (error: any) {
+    console.error('restoreCancelledCampPassAction error:', error);
     return { success: false, error: error.message };
   }
 }
@@ -1976,11 +2142,13 @@ export async function submitCampRefundRequestAction(
     };
     let authUserEmail = '';
     let authUserPhone = '';
+    let authUserName = '';
 
     if (resolvedUserId) {
       try {
-        const uRes = await query('SELECT id, email, phone, role FROM users WHERE id = $1', [resolvedUserId]);
+        const uRes = await query('SELECT id, name, email, phone, role FROM users WHERE id = $1', [resolvedUserId]);
         const dbUser = uRes.rows[0];
+        authUserName = (dbUser?.name || '').trim();
         authUserEmail = (dbUser?.email || callerUser?.email || '').trim().toLowerCase();
         authUserPhone = (dbUser?.phone || '').replace(/\D/g, '').slice(-10);
 
@@ -2148,6 +2316,8 @@ export async function submitCampRefundRequestAction(
         acc_cost: accCost,
         late_fee: lateFee,
         refund_amount: regRefund,
+        voice_name: reg.voice_name || null,
+        parent_temple: reg.parent_temple || null,
         notes: isFree ? 'Free pass / 100% waiver (₹0 refund)' : lateFee > 0 ? `Late fee ₹${lateFee} non-refundable` : undefined
       });
     }
@@ -2178,6 +2348,16 @@ export async function submitCampRefundRequestAction(
       ? `Registration included ₹${totalLateFee} late fee which is strictly non-refundable.`
       : null;
 
+    const cancelledByRole = managerLoc.isSuperAdmin
+      ? 'Super Admin'
+      : managerLoc.isTempleLeadership
+        ? 'Temple Leadership'
+        : managerLoc.isManager
+          ? 'Center Manager'
+          : resolvedUserId
+            ? 'Devotee (Self)'
+            : 'Guest / POC';
+
     const breakdown = {
       base_fee_refund: totalBaseFeeRefund,
       meal_refund: totalMealRefund,
@@ -2185,7 +2365,11 @@ export async function submitCampRefundRequestAction(
       late_fee: totalLateFee,
       tier_label: tierLabel,
       base_refund_percent: baseRefundPercent,
-      non_refundable_fee: totalLateFee + Math.max(0, (totalOriginalAmount - totalLateFee) - calculatedRefundAmount)
+      non_refundable_fee: totalLateFee + Math.max(0, (totalOriginalAmount - totalLateFee) - calculatedRefundAmount),
+      cancelled_by_user_id: resolvedUserId || null,
+      cancelled_by_name: authUserName || data.poc_name || primaryReg.poc_name || null,
+      cancelled_by_email: authUserEmail || data.email || primaryReg.email || null,
+      cancelled_by_role: cancelledByRole,
     };
 
     const insertRes = await query(insertSql, [
