@@ -645,11 +645,16 @@ export default function CampRegistrationsAdminPage() {
       : (isFreeMethod ? grossCost : 0);
 
     // Money originally collected / paid by attendee for this registration (before any refunds)
-    const paidAmount = (isFreeMethod || isProcessing || isRejected) ? 0 : Math.max(0, grossCost - discount);
+    const upgradePending = String((r as any).upgrade_payment_status || '').toLowerCase() === 'processing'
+      ? Math.max(0, Number((r as any).upgrade_amount || 0))
+      : 0;
+    const paidAmount = (isFreeMethod || isProcessing || isRejected)
+      ? 0
+      : Math.max(0, grossCost - discount - upgradePending);
 
     // Net received currently retained from active (non-cancelled) attendees
     const netReceived = r.is_cancelled ? 0 : paidAmount;
-    const pendingAmount = isProcessing ? Math.max(0, grossCost - discount) : 0;
+    const pendingAmount = (isProcessing ? Math.max(0, grossCost - discount) : 0) + (r.is_cancelled ? 0 : upgradePending);
 
     return { grossCost, discount, paidAmount, netReceived, isFreeMethod, isProcessing, isRejected, pendingAmount };
   };
@@ -1017,7 +1022,9 @@ export default function CampRegistrationsAdminPage() {
     );
     return !isCancelled && r.is_waiting_list && !r.waiting_list_approved_at;
   }).length;
-  const processingCount = filteredRegistrations.filter((r) => r.payment_status === 'processing').length;
+  const processingCount = filteredRegistrations.filter(
+    (r) => r.payment_status === 'processing' || (r as any).upgrade_payment_status === 'processing'
+  ).length;
   const ittCount = filteredRegistrations.filter((r) => r.payment_method === 'INTER_TEMPLE_TRANSFER' || r.payment_method === 'ITT').length;
   const couponFreeCount = approvedRegistrations.filter((r) => r.payment_method === 'COUPON').length;
   const waiverCount = approvedRegistrations.filter((r) => r.payment_method === 'ROLE_WAIVER' || r.payment_method === 'FREE').length;
@@ -1432,16 +1439,17 @@ export default function CampRegistrationsAdminPage() {
 
       const batch = map.get(batchKey)!;
       const isCancelled = Boolean(r.is_cancelled);
-      const regGross = Number(r.total_cost || 0);
+      const regUpgradeAmt = Math.max(0, Number((r as any).upgrade_amount || 0));
+      const regGross = Math.max(0, Number(r.total_cost || 0) - regUpgradeAmt);
       const isFree = isDiscountOrFree || ['COUPON', 'ROLE_WAIVER', 'FREE'].includes(methodUpper);
       const regDiscount = isFree ? regGross : Number(r.discount_amount || 0);
       const regPaid = isFree ? 0 : Math.max(0, regGross - regDiscount);
 
-      // Financial transaction records the actual payment collected at transaction time
+      // Financial transaction records the actual payment collected at the 1st transaction
       batch.grossAmount = (batch.grossAmount || 0) + regGross;
       batch.totalAmount = (batch.totalAmount || 0) + regPaid;
       batch.mealCost = (batch.mealCost || 0) + Number(r.meal_cost || 0);
-      batch.accCost = (batch.accCost || 0) + Number(r.acc_cost || 0);
+      batch.accCost = (batch.accCost || 0) + Math.max(0, Number(r.acc_cost || 0) - regUpgradeAmt);
       batch.acCost = (batch.acCost || 0) + Number(r.ac_cost || 0);
       batch.lateFee = (batch.lateFee || 0) + Number(r.late_fee || 0);
       batch.entryCost = (batch.entryCost || 0) + Number(r.entry_cost || 0);
@@ -1484,20 +1492,90 @@ export default function CampRegistrationsAdminPage() {
       if (!batch.couponCode && r.coupon_code) batch.couponCode = r.coupon_code;
       if (!batch.transactionDate && (r.transaction_date || r.payment_date)) batch.transactionDate = r.transaction_date || r.payment_date;
       if (r.payment_status === 'processing' && !isRazorpay) batch.status = 'processing';
-      if ((r as any).upgrade_payment_status === 'processing') {
-        batch.hasPendingUpgrade = true;
-        batch.upgradeAmount = (batch.upgradeAmount || 0) + Number((r as any).upgrade_amount || 0);
-        if (!batch.upgradeTransactionRef && (r as any).upgrade_transaction_ref) {
-          batch.upgradeTransactionRef = (r as any).upgrade_transaction_ref;
+      if (regUpgradeAmt > 0) {
+        const upgKey = `upg_${batchKey}`;
+        const upgMethod = String((r as any).upgrade_payment_method || 'IDT').toUpperCase();
+        const upgStatus = String((r as any).upgrade_payment_status || 'completed').toLowerCase();
+        const upgIsRazorpay = upgMethod === 'RAZORPAY';
+        const upgIsItt = upgMethod === 'INTER_TEMPLE_TRANSFER' || upgMethod === 'ITT';
+        const upgIsIdt = upgMethod === 'IDT';
+        if (!map.has(upgKey)) {
+          map.set(upgKey, {
+            batchId: batchKey,
+            isUpgradeBatch: true,
+            pocName: r.poc_name || r.participant_name || 'Unknown',
+            pocContact: r.poc_contact || r.whatsapp || '',
+            email: r.email || '',
+            centerName: r.voice_name || r.current_center || 'General',
+            parentTemple: r.parent_temple || r.current_temple || 'ISKCON',
+            paymentMethod: upgMethod,
+            isRazorpay: upgIsRazorpay,
+            isItt: upgIsItt,
+            isIdt: upgIsIdt,
+            isDiscountOrFree: false,
+            status: upgStatus === 'processing' && !upgIsRazorpay ? 'processing' : 'completed',
+            transactionRef: (r as any).upgrade_transaction_ref || '',
+            paymentId: (r as any).upgrade_transaction_ref || '',
+            orderId: '',
+            screenshotUrl: (r as any).upgrade_payment_screenshot_url || '',
+            deductionSource: (r as any).upgrade_deduction_source || r.deduction_source || '',
+            passcode: r.passcode || '',
+            couponCode: '',
+            transactionDate: (r as any).upgrade_transaction_date || '',
+            createdAt: (r as any).upgrade_verified_at || (r as any).upgrade_transaction_date || r.updated_at || r.created_at,
+            verifiedAt: (r as any).upgrade_verified_at,
+            verifiedBy: (r as any).upgrade_verified_by,
+            grossAmount: 0,
+            totalAmount: 0,
+            activeAmount: 0,
+            cancelledAmount: 0,
+            activeAttendeesCount: 0,
+            cancelledAttendeesCount: 0,
+            totalRegisteredCount: 0,
+            mealCost: 0,
+            accCost: 0,
+            acCost: 0,
+            lateFee: 0,
+            entryCost: 0,
+            discountAmount: 0,
+            attendeesCount: 0,
+            attendees: [],
+            correctionRequested: false,
+            correctionReason: '',
+            refundAmount: 0,
+            refundStatus: null as 'refunded' | 'pending' | 'rejected' | null,
+          });
         }
-        if (!batch.upgradeScreenshotUrl && (r as any).upgrade_payment_screenshot_url) {
-          batch.upgradeScreenshotUrl = (r as any).upgrade_payment_screenshot_url;
+        const uBatch = map.get(upgKey)!;
+        uBatch.grossAmount += regUpgradeAmt;
+        uBatch.totalAmount += regUpgradeAmt;
+        uBatch.accCost += regUpgradeAmt;
+        if (!isCancelled) {
+          uBatch.activeAttendeesCount += 1;
+          uBatch.activeAmount += regUpgradeAmt;
+        } else {
+          uBatch.cancelledAttendeesCount += 1;
+          uBatch.cancelledAmount += regUpgradeAmt;
         }
-        if (!batch.upgradeDeductionSource && (r as any).upgrade_deduction_source) {
-          batch.upgradeDeductionSource = (r as any).upgrade_deduction_source;
-        }
-        batch.primaryPaymentStatus = r.payment_status;
-        batch.status = 'processing';
+        uBatch.attendeesCount = uBatch.activeAttendeesCount;
+        uBatch.totalRegisteredCount += 1;
+        uBatch.attendees.push({
+          id: r.id,
+          name: r.participant_name,
+          track: r.camp_track,
+          cost: regUpgradeAmt,
+          paid: regUpgradeAmt,
+          discount: 0,
+          mealCost: 0,
+          accCost: regUpgradeAmt,
+          lateFee: 0,
+          entryCost: 0,
+          whatsapp: r.whatsapp,
+          email: r.email,
+          isCancelled,
+          cancellationReason: r.cancellation_reason,
+          payment_screenshot_url: (r as any).upgrade_payment_screenshot_url,
+        });
       }
       if ((r as any).correction_requested) {
         batch.correctionRequested = true;
@@ -1741,7 +1819,8 @@ export default function CampRegistrationsAdminPage() {
     setBatchVerifyError(null);
 
     try {
-      const res = verifyingBatch.hasPendingUpgrade && verifyingBatch.primaryPaymentStatus === 'completed'
+      const isUpgrade = Boolean(verifyingBatch.isUpgradeBatch);
+      const res = isUpgrade
         ? await verifyAndApproveAccommodationUpgradeAction(verifyingBatch.batchId, {
             transactionId: batchVerifyTxnId.trim(),
             receivedDate: batchVerifyDate.trim(),
@@ -4419,8 +4498,13 @@ export default function CampRegistrationsAdminPage() {
                                     ₹{b.totalAmount.toLocaleString('en-IN')}
                                   </span>
                                   <span className="text-[10px] text-slate-500 font-bold">
-                                    Camp Fee
+                                    {b.isUpgradeBatch ? 'Stay Balance' : 'Camp Fee'}
                                   </span>
+                                  {b.isUpgradeBatch && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-teal-100 text-teal-800 border border-teal-300">
+                                      STAY UPGRADE
+                                    </span>
+                                  )}
                                 </div>
                                 {b.isRazorpay && Boolean((b.gatewaySurcharge || 0) > 0) && (
                                   <div className="text-[10px] text-indigo-700 font-extrabold mt-0.5" title={`Total paid at Razorpay checkout: ₹${b.grossPaidAmount?.toLocaleString('en-IN')} (incl. ₹${b.gatewaySurcharge} gateway processing fee)`}>
