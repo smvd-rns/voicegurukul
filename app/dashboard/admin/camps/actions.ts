@@ -3,8 +3,9 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
-import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail, sendCampSpotRegistrationInviteEmail } from '@/lib/utils/email';
+import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail, sendCampAccommodationCorrectionEmail, sendCampSpotRegistrationInviteEmail } from '@/lib/utils/email';
 import { isCampEligibleForSpotRegistration } from '@/lib/camps/spot-registration';
+import { ensureAccommodationCorrectionSchema, isPassReleaseEligible, getAlreadyPaidAmount } from '@/lib/camps/accommodation-correction';
 
 import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
@@ -633,6 +634,10 @@ async function dispatchCampPassesForVerifiedRegistrations(regs: any[]) {
   const campTitle = camp?.title || 'Camp Retreat';
 
   for (const reg of regs) {
+    if (!isPassReleaseEligible(reg)) {
+      console.log(`[Pass Dispatch] Holding pass for ${reg.id} (payment_status=${reg.payment_status}, is_waiting_list=${reg.is_waiting_list}, upgrade_payment_status=${reg.upgrade_payment_status})`);
+      continue;
+    }
     const rawEmail = (reg.email || '').trim().toLowerCase();
     if (!rawEmail) continue;
 
@@ -2462,6 +2467,8 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
       return { success: false, error: 'Forbidden: Financial audit & payment approval privileges required.' };
     }
 
+    await ensureAccommodationCorrectionSchema();
+
     const txSql = `
       SELECT 
         COALESCE(r.group_id, r.payment_id, r.id::text) AS txn_id,
@@ -2480,6 +2487,14 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
         MAX(r.payment_screenshot_url) AS payment_screenshot_url,
         MAX(r.verified_at) AS verified_at,
         MAX(r.verified_by) AS verified_by,
+        MAX(r.upgrade_payment_method) AS upgrade_payment_method,
+        MAX(r.upgrade_payment_status) AS upgrade_payment_status,
+        MAX(r.upgrade_transaction_ref) AS upgrade_transaction_ref,
+        MAX(r.upgrade_transaction_date) AS upgrade_transaction_date,
+        MAX(r.upgrade_deduction_source) AS upgrade_deduction_source,
+        MAX(r.upgrade_payment_screenshot_url) AS upgrade_payment_screenshot_url,
+        MAX(r.upgrade_verified_at) AS upgrade_verified_at,
+        COALESCE(SUM(CASE WHEN COALESCE(r.is_cancelled, false) = false THEN COALESCE(r.upgrade_amount, 0) ELSE 0 END), 0)::numeric AS total_upgrade_amount,
         MIN(r.created_at) AS created_at,
         COUNT(r.id)::int AS participant_count,
         COALESCE(SUM(r.total_cost), 0)::numeric AS gross_amount,
@@ -2689,11 +2704,80 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
           };
         });
       }
+      // Link Accommodation Correction / Upgrade Balance payments as a separate transaction row
+      const upgradeAmt = Number((t as any).total_upgrade_amount || 0);
+      if (upgradeAmt > 0) {
+        // Keep the parent row strictly for the 1st (original) payment amount
+        t.total_amount = Math.max(0, Number(t.total_amount || 0) - upgradeAmt);
+        t.gross_amount = Math.max(0, Number(t.gross_amount || 0) - upgradeAmt);
+        t.net_camp_fee = Math.max(0, Number(t.net_camp_fee || 0) - upgradeAmt);
+
+        const upgRef = (t as any).upgrade_transaction_ref || '';
+        const upgMethod = String((t as any).upgrade_payment_method || 'RAZORPAY').toUpperCase();
+        const upgStatus = String((t as any).upgrade_payment_status || 'completed').toLowerCase();
+        const upgRzp = upgMethod === 'RAZORPAY' && upgRef
+          ? rzpPayments.find((p) => p.id === upgRef || p.order_id === upgRef)
+          : undefined;
+
+        if (upgRzp?.id) handledPaymentIds.add(upgRzp.id);
+        if (upgRzp?.order_id) handledOrderIds.add(upgRzp.order_id);
+        if (upgRef) handledPaymentIds.add(upgRef);
+
+        const upgGross = upgRzp && Number(upgRzp.amount) > 0
+          ? Number(upgRzp.amount) / 100
+          : upgradeAmt;
+        const upgSurcharge = upgMethod === 'RAZORPAY' ? Math.max(0, upgGross - upgradeAmt) : 0;
+
+        (t as any).accommodation_upgrades = [
+          {
+            order_id: upgRzp?.order_id || upgRef || `upg_${t.txn_id}`,
+            payment_id: upgRef || upgRzp?.id || '',
+            amount: upgGross,
+            upgrade_amount: upgradeAmt,
+            payment_method: upgMethod,
+            payment_status: upgStatus,
+            created_at: (t as any).upgrade_verified_at || (t as any).upgrade_transaction_date || t.created_at,
+          },
+        ];
+
+        extensionLogRows.push({
+          txn_id: `upg_${upgRef || t.txn_id}`,
+          camp_id: t.camp_id,
+          camp_title: t.camp_title,
+          camp_slug: t.camp_slug,
+          poc_name: t.poc_name,
+          poc_contact: t.poc_contact,
+          email: t.email,
+          payment_method: upgMethod,
+          payment_status: upgStatus,
+          booking_status: 'confirmed',
+          is_accommodation_upgrade_log: true,
+          parent_order_id: t.order_id || t.payment_id || t.txn_id,
+          parent_payment_id: t.payment_id || '',
+          payment_id: upgRef || upgRzp?.id || '',
+          order_id: upgRzp?.order_id || '',
+          deduction_source: (t as any).upgrade_deduction_source || t.deduction_source || '',
+          payment_screenshot_url: (t as any).upgrade_payment_screenshot_url || '',
+          created_at: (t as any).upgrade_verified_at || (t as any).upgrade_transaction_date || t.created_at,
+          participant_count: t.participant_count,
+          gross_amount: upgradeAmt,
+          total_amount: upgradeAmt,
+          net_camp_fee: upgradeAmt,
+          gross_paid_amount: upgGross,
+          gateway_surcharge: upgSurcharge,
+          gateway_status: upgRzp?.status || (upgStatus === 'completed' ? 'captured' : upgStatus),
+          gateway_fee: upgRzp?.fee ? upgRzp.fee / 100 : undefined,
+          gateway_tax: upgRzp?.tax ? upgRzp.tax / 100 : undefined,
+          gateway_method: upgRzp?.method,
+          participants: t.participants || [],
+        });
+      }
+
       if (extensionLogRows.length > 0) {
         (t as any)._extensionLogRows = extensionLogRows;
       }
 
-      // Gross amount paid by devotee at checkout (including gateway surcharge + any extension payments)
+      // Gross amount paid by devotee at checkout (including gateway surcharge + any extension/upgrade payments)
       if (t.payment_method === 'RAZORPAY') {
         let baseGross = 0;
         if (matchedOrder && Number(matchedOrder.amount) > 0) {
@@ -6717,12 +6801,17 @@ export async function approveCampWaitingListRegistrationAction(registrationId: s
       throw new Error('Forbidden: Admin credentials required to approve waiting list registrations.');
     }
 
+    await ensureAccommodationCorrectionSchema();
     const authUser = await getAuthUserFromCookies();
     const adminEmail = authUser?.email || 'Admin';
 
     const updateSql = `
       UPDATE camp_registrations
       SET is_waiting_list = false,
+          accommodation_status = 'approved',
+          correction_requested = CASE WHEN correction_type = 'accommodation' THEN false ELSE correction_requested END,
+          correction_type = CASE WHEN correction_type = 'accommodation' THEN NULL ELSE correction_type END,
+          correction_reason = CASE WHEN correction_type = 'accommodation' THEN NULL ELSE correction_reason END,
           waiting_list_approved_at = NOW(),
           waiting_list_approved_by = $2,
           payment_status = CASE WHEN payment_status = 'waiting_list' THEN 'completed' ELSE payment_status END,
@@ -6737,34 +6826,11 @@ export async function approveCampWaitingListRegistrationAction(registrationId: s
 
     const reg = updateRes.rows[0];
 
-    // Fetch camp details to generate pass email
-    const campRes = await query('SELECT title, slug FROM camps WHERE id = $1', [reg.camp_id]);
-    const campTitle = campRes.rows[0]?.title || 'Camp Retreat';
-
-    // Dispatch welcome & pass confirmation email
-    if (reg.email) {
-      try {
-        await sendCampDevoteeWelcomeAccountEmail({
-          userEmail: reg.email,
-          userName: reg.participant_name,
-          campTitle: campTitle,
-          trackName: reg.camp_track || 'Standard Track',
-          registrationId: reg.id,
-          userPhone: reg.whatsapp || '',
-          mealInfo: {
-            firstMealDate: reg.first_meal_date,
-            firstMealType: reg.first_meal_type,
-            lastMealDate: reg.last_meal_date,
-            lastMealType: reg.last_meal_type,
-            accommodation: reg.accommodation,
-          },
-        });
-      } catch (mailErr) {
-        console.warn('Failed to send pass approval email:', mailErr);
-      }
-    }
+    // Dispatch pass only if payment is also completed (and no pending upgrade balance)
+    await dispatchCampPassesForVerifiedRegistrations([reg]);
 
     revalidatePath('/dashboard/admin/camps');
+    revalidatePath(`/dashboard/admin/camps/${reg.camp_id}/registrations`);
     return { success: true, registration: reg };
   } catch (error: any) {
     console.error('approveCampWaitingListRegistrationAction error:', error);
@@ -7485,5 +7551,179 @@ export async function revokeCampSpotRegistrationInviteAction(inviteId: string) {
   } catch (error: any) {
     console.error('revokeCampSpotRegistrationInviteAction error:', error);
     return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Admin: Request Accommodation Correction for waiting-list / outside-accommodation devotees.
+ * Works regardless of whether payment_status is 'processing', 'completed', or 'waiting_list',
+ * preserves original_paid_amount as credit, and emails the submitter with the review message.
+ */
+export async function requestCampAccommodationCorrectionAction(
+  registrationIds: string[],
+  reason: string
+) {
+  try {
+    const { user, isSuperAdmin, isHigherAdmin, campAllocations } = await verifyAdminAuth();
+    const cleanIds = Array.from(new Set((registrationIds || []).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: 'No registration IDs provided.' };
+    }
+
+    const cleanReason = (reason || '').trim();
+    if (!cleanReason) {
+      return { success: false, error: 'Please provide a review message / reason for the user.' };
+    }
+
+    await ensureAccommodationCorrectionSchema();
+
+    const lookupRes = await query(
+      `SELECT DISTINCT camp_id FROM camp_registrations WHERE id::text = ANY($1::text[])`,
+      [cleanIds]
+    );
+    if (lookupRes.rows.length === 0) {
+      return { success: false, error: 'No matching registrations found.' };
+    }
+
+    if (!isSuperAdmin && !isHigherAdmin) {
+      for (const row of lookupRes.rows) {
+        const hasPerm = campAllocations.some(
+          (a) => String(a.camp_id) === String(row.camp_id) && ['payment_approvals', 'accommodation', 'both'].includes(a.permission_type)
+        );
+        if (!hasPerm) {
+          return { success: false, error: 'Forbidden: Accommodation or Payment Approvals permission required.' };
+        }
+      }
+    }
+
+    const adminIdentifier = user.email || user.id;
+    const updateRes = await query(
+      `UPDATE camp_registrations
+       SET
+         correction_requested = true,
+         correction_type = 'accommodation',
+         accommodation_status = 'correction_requested',
+         correction_reason = $1,
+         correction_requested_at = NOW(),
+         correction_requested_by = $2,
+         original_paid_amount = COALESCE(original_paid_amount, total_cost),
+         updated_at = NOW()
+       WHERE id::text = ANY($3::text[])
+         AND COALESCE(is_cancelled, false) = false
+       RETURNING *`,
+      [cleanReason, adminIdentifier, cleanIds]
+    );
+
+    if (updateRes.rows.length === 0) {
+      return { success: false, error: 'No active registrations found to send for correction.' };
+    }
+
+    // Group by batch (group_id || id) to send one clear email per submitter/batch
+    const batchMap = new Map<string, any[]>();
+    for (const row of updateRes.rows) {
+      const key = row.group_id || row.id;
+      if (!batchMap.has(key)) batchMap.set(key, []);
+      batchMap.get(key)!.push(row);
+    }
+
+    const campIds = Array.from(new Set(updateRes.rows.map((r: any) => r.camp_id)));
+    const campRes = await query('SELECT id, title FROM camps WHERE id::text = ANY($1::text[])', [campIds.map(String)]);
+    const campTitleMap = new Map<string, string>(campRes.rows.map((c: any) => [String(c.id), c.title || 'Camp Retreat']));
+
+    for (const [, rows] of batchMap.entries()) {
+      const firstReg = rows[0];
+      const pocEmail = await resolveBatchSubmitterEmail(firstReg);
+      if (pocEmail && pocEmail.includes('@')) {
+        const alreadyPaid = rows.reduce((sum: number, r: any) => sum + getAlreadyPaidAmount(r), 0);
+        sendCampAccommodationCorrectionEmail({
+          pocEmail,
+          pocName: firstReg.poc_name || firstReg.participant_name || 'Camp Coordinator',
+          campTitle: campTitleMap.get(String(firstReg.camp_id)) || 'Camp Retreat',
+          participantCount: rows.length,
+          alreadyPaidAmount: alreadyPaid,
+          paymentMethod: firstReg.payment_method || 'IDT',
+          paymentStatus: firstReg.payment_status || 'processing',
+          correctionReason: cleanReason,
+        }).catch((err) => console.warn('[requestCampAccommodationCorrectionAction] Email error:', err));
+      }
+    }
+
+    for (const cid of campIds) {
+      revalidatePath(`/dashboard/admin/camps/${cid}/registrations`);
+    }
+    revalidatePath('/dashboard/admin/camps');
+    return { success: true, count: updateRes.rows.length };
+  } catch (error: any) {
+    console.error('requestCampAccommodationCorrectionAction error:', error);
+    return { success: false, error: error.message || 'Failed to request accommodation correction.' };
+  }
+}
+
+/**
+ * Accounts Desk / Super Admin: Verify and approve an IDT/ITT accommodation-upgrade balance payment.
+ * Leaves original payment_status/transaction_ref intact and releases passes if original payment is also completed.
+ */
+export async function verifyAndApproveAccommodationUpgradeAction(
+  batchId: string,
+  data: { transactionId: string; receivedDate: string; remarks?: string }
+) {
+  try {
+    const { user, isSuperAdmin, campAllocations } = await verifyAdminAuth();
+    if (!data.transactionId?.trim()) {
+      return { success: false, error: 'Transaction ID / UTR is required.' };
+    }
+    if (!data.receivedDate?.trim()) {
+      return { success: false, error: 'Payment received date is required.' };
+    }
+
+    await ensureAccommodationCorrectionSchema();
+
+    const checkRes = await query(
+      `SELECT camp_id FROM camp_registrations WHERE (group_id = $1 OR id::text = $1) AND upgrade_payment_status = 'processing' LIMIT 1`,
+      [batchId]
+    );
+    if (checkRes.rows.length === 0) {
+      return { success: false, error: 'No pending accommodation balance payment found for this batch.' };
+    }
+    const campId = checkRes.rows[0].camp_id;
+
+    if (!isSuperAdmin) {
+      const hasPerm = campAllocations.some(
+        (a) => String(a.camp_id) === String(campId) && ['payment_approvals', 'both'].includes(a.permission_type)
+      );
+      if (!hasPerm) {
+        return { success: false, error: 'Forbidden: Payment Approvals permission required.' };
+      }
+    }
+
+    const adminIdentifier = user.email || user.id;
+    const res = await query(
+      `UPDATE camp_registrations
+       SET
+         upgrade_payment_status = 'completed',
+         upgrade_transaction_ref = $1,
+         upgrade_transaction_date = $2,
+         upgrade_verified_at = NOW(),
+         upgrade_verified_by = $3,
+         updated_at = NOW()
+       WHERE (group_id = $4 OR id::text = $4)
+         AND COALESCE(is_cancelled, false) = false
+         AND upgrade_payment_status = 'processing'
+       RETURNING *`,
+      [data.transactionId.trim(), data.receivedDate.trim(), adminIdentifier, batchId]
+    );
+
+    if (res.rows.length === 0) {
+      return { success: false, error: 'No matching balance records found to approve.' };
+    }
+
+    // Dispatch passes for any devotees whose primary payment is also completed
+    await dispatchCampPassesForVerifiedRegistrations(res.rows);
+    revalidatePath(`/dashboard/admin/camps/${campId}/registrations`);
+    revalidatePath('/dashboard/admin/camps');
+    return { success: true, count: res.rows.length };
+  } catch (error: any) {
+    console.error('verifyAndApproveAccommodationUpgradeAction error:', error);
+    return { success: false, error: error.message || 'Failed to approve balance payment.' };
   }
 }

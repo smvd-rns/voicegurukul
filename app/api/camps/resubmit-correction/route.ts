@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getAuthUserFromCookies, getAuthUserFromRequest } from '@/lib/supabase/admin';
 import { sendCampTransferPendingPocEmail } from '@/lib/utils/email';
+import { ensureAccommodationCorrectionSchema, getAlreadyPaidAmount } from '@/lib/camps/accommodation-correction';
+import { calculateDynamicCampCost } from '@/lib/camp-cost';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +31,7 @@ export async function GET(req: NextRequest) {
     }
 
     await ensureCorrectionCols();
+    await ensureAccommodationCorrectionSchema();
 
     const uRes = await query('SELECT email, phone FROM users WHERE id = $1', [authUser.id]);
     const dbUser = uRes.rows[0] || {};
@@ -43,15 +46,21 @@ export async function GET(req: NextRequest) {
       `SELECT 
          r.id, r.camp_id, r.group_id, r.poc_name, r.poc_contact, r.email,
          r.participant_name, r.whatsapp, r.voice_name, r.parent_temple,
-         r.payment_method, r.payment_status, r.total_cost,
+         r.participant_type, r.camp_track, r.accommodation,
+         r.first_meal_date, r.first_meal_type, r.last_meal_date, r.last_meal_type,
+         r.meal_cost, r.acc_cost, r.ac_cost, r.late_fee, r.entry_cost, r.discount_amount,
+         r.payment_method, r.payment_status, r.total_cost, r.original_paid_amount,
          r.transaction_ref, r.transaction_date, r.payment_screenshot_url,
-         r.deduction_source, r.correction_requested, r.correction_reason,
+         r.deduction_source, r.passcode, r.correction_requested, r.correction_type, r.correction_reason,
          r.correction_requested_at, r.created_at,
-         c.title AS camp_title, c.slug AS camp_slug
+         c.title AS camp_title, c.slug AS camp_slug,
+         c.start_date AS camp_start_date, c.end_date AS camp_end_date,
+         c.meal_pricing AS camp_meal_pricing, c.accommodation_pricing AS camp_accommodation_pricing,
+         c.special_waivers AS camp_special_waivers, c.payment_config AS camp_payment_config
        FROM camp_registrations r
        JOIN camps c ON c.id = r.camp_id
        WHERE r.correction_requested = true
-         AND r.payment_status = 'processing'
+         AND (r.payment_status = 'processing' OR r.correction_type = 'accommodation')
          AND COALESCE(r.is_cancelled, false) = false
          AND (
            r.submitted_by_user_id = $3
@@ -75,6 +84,8 @@ export async function GET(req: NextRequest) {
           campTitle: row.camp_title,
           campSlug: row.camp_slug,
           paymentMethod: row.payment_method,
+          paymentStatus: row.payment_status,
+          correctionType: row.correction_type || 'payment',
           correctionReason: row.correction_reason || 'Please review and update your transfer details.',
           correctionRequestedAt: row.correction_requested_at,
           pocName: row.poc_name || '',
@@ -83,12 +94,40 @@ export async function GET(req: NextRequest) {
           transactionDate: row.transaction_date || '',
           paymentScreenshotUrl: row.payment_screenshot_url || '',
           deductionSource: row.deduction_source || '',
+          passcode: row.passcode || '',
+          paymentConfig: row.camp_payment_config || {},
           totalAmount: 0,
+          alreadyPaidTotal: 0,
           attendees: [],
         });
       }
       const b = batchMap.get(key)!;
+      const paid = getAlreadyPaidAmount(row);
       b.totalAmount += Number(row.total_cost) || 0;
+      b.alreadyPaidTotal += paid;
+
+      // Compute exact CV Floor cost for this attendee so UI can show exact delta
+      const campObj: any = {
+        id: row.camp_id,
+        start_date: row.camp_start_date,
+        end_date: row.camp_end_date,
+        meal_pricing: row.camp_meal_pricing || [],
+        accommodation_pricing: row.camp_accommodation_pricing || {},
+        special_waivers: row.camp_special_waivers || {},
+      };
+      const cvCalc = calculateDynamicCampCost(campObj, {
+        firstMealDate: row.first_meal_date || '',
+        firstMealType: row.first_meal_type || '',
+        lastMealDate: row.last_meal_date || '',
+        lastMealType: row.last_meal_type || '',
+        accommodation: 'Yes',
+        participantType: row.participant_type || 'Guest',
+        campTrack: row.camp_track || '',
+      }, false);
+
+      const oldAccCost = Math.max(0, Number(row.acc_cost) || 0);
+      const cvDifference = Math.max(0, cvCalc.accCost - oldAccCost);
+
       b.attendees.push({
         id: row.id,
         participantName: row.participant_name || '',
@@ -96,6 +135,20 @@ export async function GET(req: NextRequest) {
         email: row.email || '',
         voiceName: row.voice_name || '',
         parentTemple: row.parent_temple || '',
+        accommodation: row.accommodation || 'OUTSIDE',
+        firstMealDate: row.first_meal_date || '',
+        lastMealDate: row.last_meal_date || '',
+        daysOfStay: cvCalc.daysOfStay || 0,
+        mealCost: Math.max(0, Number(row.meal_cost) || 0),
+        oldAccCost,
+        acCost: Math.max(0, Number(row.ac_cost) || 0),
+        lateFee: Math.max(0, Number(row.late_fee) || 0),
+        entryCost: Math.max(0, Number(row.entry_cost) || 0),
+        discountAmount: Math.max(0, Number(row.discount_amount) || 0),
+        alreadyPaid: paid,
+        cvTotalCost: paid + cvDifference,
+        cvAccCost: cvCalc.accCost,
+        cvDifference,
       });
     }
 
@@ -114,6 +167,7 @@ export async function POST(req: NextRequest) {
     }
 
     await ensureCorrectionCols();
+    await ensureAccommodationCorrectionSchema();
 
     const body = await req.json();
     const {

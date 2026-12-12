@@ -1469,6 +1469,86 @@ export async function sendCampTransferCorrectionEmail(params: {
     });
 }
 
+export async function sendCampAccommodationCorrectionEmail(params: {
+    pocEmail: string;
+    pocName: string;
+    campTitle: string;
+    participantCount: number;
+    alreadyPaidAmount: number;
+    paymentMethod: string;
+    paymentStatus: string;
+    correctionReason: string;
+    campDashboardUrl?: string;
+}) {
+    const {
+        pocEmail,
+        pocName,
+        campTitle,
+        participantCount,
+        alreadyPaidAmount,
+        paymentMethod,
+        paymentStatus,
+        correctionReason,
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp'
+    } = params;
+
+    const paymentLabel = paymentMethod === 'INTER_TEMPLE_TRANSFER' || paymentMethod === 'ITT'
+        ? 'ISKCON to ISKCON Transfer (ITT)'
+        : (paymentMethod === 'IDT' ? 'Department Transfer (IDT)' : paymentMethod);
+    const paymentStateNote = paymentStatus === 'completed'
+        ? 'Verified & Credited'
+        : 'Submitted (Preserved & Credited)';
+
+    const subject = `Accommodation Update Required: ${campTitle} (${participantCount} Devotee${participantCount !== 1 ? 's' : ''})`;
+
+    const htmlBody = `
+        <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${pocName}</strong>,</p>
+        <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+            Our camp accommodation team reviewed your registration for <strong>${campTitle}</strong> (${participantCount} participant(s)) and needs you to update the accommodation selection before passes can be issued.
+        </p>
+
+        <div style="background-color: #fffbeb; border: 1.5px solid #fcd34d; border-radius: 12px; padding: 20px; margin: 22px 0;">
+            <div style="margin-bottom: 12px;">
+                <span style="font-size: 13px; font-weight: 800; color: #92400e; text-transform: uppercase; letter-spacing: 0.05em;">
+                    🏨 Accommodation Correction Requested
+                </span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600; width: 38%;">Camp Event:</td>
+                    <td style="padding: 6px 0; color: #451a03; font-weight: 700;">${campTitle}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600;">Already Paid / Submitted:</td>
+                    <td style="padding: 6px 0; color: #065f46; font-weight: 800;">₹${Number(alreadyPaidAmount || 0).toLocaleString('en-IN')} (${paymentLabel} • ${paymentStateNote})</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #92400e; font-weight: 600; vertical-align: top;">Admin Review Note:</td>
+                    <td style="padding: 6px 0; color: #b45309; font-weight: 800;">${correctionReason}</td>
+                </tr>
+            </table>
+        </div>
+
+        <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+            <strong>Your payment is 100% safe:</strong> You do <strong>not</strong> need to re-register or pay the full amount again. Your devotees&apos; details are already pre-filled. Simply open your Camp Dashboard, switch their accommodation (e.g., to CV Accommodation), and pay <strong>only the remaining difference</strong> (if any).
+        </p>
+
+        <div style="text-align: center; margin: 24px 0;">
+            <a href="${campDashboardUrl}" style="display: inline-block; background-color: #d97706; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+                Update Accommodation &amp; Pay Balance
+            </a>
+        </div>
+    `;
+
+    const htmlContent = getEmailWrapper('Accommodation Update Required', htmlBody);
+
+    return await dispatchEmail({
+        to: pocEmail,
+        subject: subject,
+        html: htmlContent,
+    });
+}
+
 export async function sendCampExtensionAllowedEmail(params: {
     userEmail: string;
     participantName: string;

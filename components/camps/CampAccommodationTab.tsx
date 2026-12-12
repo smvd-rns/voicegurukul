@@ -471,6 +471,7 @@ export default function CampAccommodationTab({
       cvCount: number;
       outsideCount: number;
       ashramCount: number;
+      correctionCount: number;
     }>();
     for (const r of filteredDevotees) {
       const center = (r.voice_name || r.current_center || 'General').trim() || 'General';
@@ -483,9 +484,11 @@ export default function CampAccommodationTab({
         cvCount: 0,
         outsideCount: 0,
         ashramCount: 0,
+        correctionCount: 0,
       };
       cur.devotees.push(r);
       if (r.is_waiting_list && !r.waiting_list_approved_at && r.id) cur.waitingIds.push(r.id);
+      if ((r as any).correction_requested) cur.correctionCount++;
       if (r.stayCategory === 'cv_floor') cur.cvCount++;
       else if (r.stayCategory === 'outside_hotel') cur.outsideCount++;
       else if (r.stayCategory === 'ashram') cur.ashramCount++;
@@ -1217,6 +1220,11 @@ export default function CampAccommodationTab({
                                   {grp.waitingIds.length} Waiting
                                 </span>
                               )}
+                              {grp.correctionCount > 0 && (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                                  {grp.correctionCount} Correction Requested
+                                </span>
+                              )}
                             </div>
                             <p className="text-[10.5px] sm:text-[11px] text-slate-500 mt-1">
                               CV Floor: {grp.cvCount} &bull; Outside Hotel: {grp.outsideCount} &bull; Ashram: {grp.ashramCount}
@@ -1282,7 +1290,14 @@ export default function CampAccommodationTab({
                               return (
                                 <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                                   <div className="min-w-0 flex-1">
-                                    <p className="font-bold text-slate-900 truncate">{r.participant_name}</p>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <p className="font-bold text-slate-900 truncate">{r.participant_name}</p>
+                                      {(r as any).correction_requested && (
+                                        <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                          Correction Requested
+                                        </span>
+                                      )}
+                                    </div>
                                     <p className="text-[10.5px] text-slate-500 truncate">
                                       {r.whatsapp} &bull; {r.stayCategory.replace('_', ' ')} {r.hotel_name ? `(${r.hotel_name})` : ''}
                                     </p>

@@ -1,10 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 const ALLOWED_ATTEMPT_STATUSES = new Set(['failed', 'attempted']);
 
 export async function POST(req: NextRequest) {
   try {
+    const rateLimit = await checkRateLimit(req, null, {
+      action: 'camp_record_payment_attempt',
+      limit: 20,
+      windowMs: 10 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+    });
+    if (rateLimit.blocked) {
+      return NextResponse.json({ error: rateLimit.message || 'Too many requests' }, { status: 429 });
+    }
     const {
       orderId,
       paymentId,

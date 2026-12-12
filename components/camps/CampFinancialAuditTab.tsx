@@ -661,7 +661,9 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                         ? 'bg-rose-50/50 hover:bg-rose-50'
                         : (txn as any).is_extension_log
                           ? 'bg-indigo-50/40 hover:bg-indigo-50/70 border-l-4 border-l-indigo-500'
-                          : 'hover:bg-slate-50'
+                          : (txn as any).is_accommodation_upgrade_log
+                            ? 'bg-teal-50/40 hover:bg-teal-50/70 border-l-4 border-l-teal-500'
+                            : 'hover:bg-slate-50'
                   }`}
                 >
                   {/* MOBILE VIEW CARD (<sm) */}
@@ -699,6 +701,28 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             className="px-2 py-0.5 rounded-full text-[9px] font-black bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 shadow-2xs cursor-pointer transition-transform hover:scale-105"
                           >
                             PASS EXTENSION ↗
+                          </button>
+                        )}
+                        {(txn as any).is_accommodation_upgrade_log && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).parent_order_id)}
+                            title="Jump to original pass transaction"
+                            className="px-2 py-0.5 rounded-full text-[9px] font-black bg-teal-600 hover:bg-teal-700 text-white border border-teal-700 shadow-2xs cursor-pointer transition-transform hover:scale-105"
+                          >
+                            ACCOMMODATION UPGRADE ↗
+                          </button>
+                        )}
+                        {Array.isArray((txn as any).accommodation_upgrades) && (txn as any).accommodation_upgrades.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).accommodation_upgrades[0]?.order_id || (txn as any).accommodation_upgrades[0]?.payment_id)}
+                            title="Jump to linked accommodation upgrade payment"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-black bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <span>
+                              +Stay Upgrade (₹{(txn as any).accommodation_upgrades.reduce((s: number, u: any) => s + Number(u.upgrade_amount || 0), 0).toLocaleString('en-IN')}) ↗
+                            </span>
                           </button>
                         )}
                         {isFailed && (
@@ -828,6 +852,16 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             PASS EXTENSION ↗
                           </button>
                         )}
+                        {(txn as any).is_accommodation_upgrade_log && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).parent_order_id)}
+                            title="Jump to original pass transaction"
+                            className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-teal-600 hover:bg-teal-700 text-white border border-teal-700 shadow-2xs cursor-pointer transition-transform hover:scale-105"
+                          >
+                            ACCOMMODATION UPGRADE ↗
+                          </button>
+                        )}
                         {Array.isArray((txn as any).extensions) && (txn as any).extensions.length > 0 && (
                           <button
                             type="button"
@@ -836,6 +870,18 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 flex items-center gap-1 cursor-pointer transition-transform hover:scale-105"
                           >
                             <span>DATE EXTENDED (+₹{(txn as any).extensions.reduce((s: number, e: any) => s + Number(e.extra_base_amount || 0), 0).toLocaleString('en-IN')}) ↗</span>
+                          </button>
+                        )}
+                        {Array.isArray((txn as any).accommodation_upgrades) && (txn as any).accommodation_upgrades.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToAuditOrder((txn as any).accommodation_upgrades[0]?.order_id || (txn as any).accommodation_upgrades[0]?.payment_id)}
+                            title="Jump to linked accommodation upgrade payment"
+                            className="px-2 py-0.5 rounded-full text-[10px] font-black bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <span>
+                              +Stay Upgrade (₹{(txn as any).accommodation_upgrades.reduce((s: number, u: any) => s + Number(u.upgrade_amount || 0), 0).toLocaleString('en-IN')}) ↗
+                            </span>
                           </button>
                         )}
                         {isFailed && (
@@ -915,6 +961,19 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                           )}
                         </div>
                       )}
+                      {(txn as any).is_accommodation_upgrade_log && (
+                        <div className="pt-0.5 text-[11px] text-teal-900 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-bold">↪ Linked to Pass:</span>
+                          {(txn as any).parent_order_id && (
+                            <span className="font-mono text-slate-700">
+                              Order/Ref: <code className="text-slate-900">{(txn as any).parent_order_id}</code>
+                            </span>
+                          )}
+                          <span className="text-slate-600">
+                            • Stay Upgrade Balance ({txn.payment_method})
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Right: Amount & Action Buttons */}
@@ -925,7 +984,11 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                             ₹{Number(txn.total_amount || 0).toLocaleString('en-IN')}
                           </span>
                           <span className="text-[10px] text-slate-500 font-bold">
-                            {(txn as any).is_extension_log ? 'Extension Fee' : 'Camp Fee'}
+                            {(txn as any).is_extension_log
+                              ? 'Extension Fee'
+                              : (txn as any).is_accommodation_upgrade_log
+                                ? 'Stay Balance'
+                                : 'Camp Fee'}
                           </span>
                         </div>
                         {txn.payment_method === 'RAZORPAY' && Boolean((txn.gross_paid_amount || 0) > Number(txn.total_amount || 0) || txn.gateway_surcharge) ? (

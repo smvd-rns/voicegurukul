@@ -37,7 +37,9 @@ import {
   verifyAndApproveCampBatchAction,
   rejectCampBatchAction,
   requestCorrectionCampBatchAction,
-  requestCorrectionCampRegistrationAction
+  requestCorrectionCampRegistrationAction,
+  requestCampAccommodationCorrectionAction,
+  verifyAndApproveAccommodationUpgradeAction
 } from '../../actions';
 
 function formatDisplayDate(val: any): string {
@@ -1482,6 +1484,21 @@ export default function CampRegistrationsAdminPage() {
       if (!batch.couponCode && r.coupon_code) batch.couponCode = r.coupon_code;
       if (!batch.transactionDate && (r.transaction_date || r.payment_date)) batch.transactionDate = r.transaction_date || r.payment_date;
       if (r.payment_status === 'processing' && !isRazorpay) batch.status = 'processing';
+      if ((r as any).upgrade_payment_status === 'processing') {
+        batch.hasPendingUpgrade = true;
+        batch.upgradeAmount = (batch.upgradeAmount || 0) + Number((r as any).upgrade_amount || 0);
+        if (!batch.upgradeTransactionRef && (r as any).upgrade_transaction_ref) {
+          batch.upgradeTransactionRef = (r as any).upgrade_transaction_ref;
+        }
+        if (!batch.upgradeScreenshotUrl && (r as any).upgrade_payment_screenshot_url) {
+          batch.upgradeScreenshotUrl = (r as any).upgrade_payment_screenshot_url;
+        }
+        if (!batch.upgradeDeductionSource && (r as any).upgrade_deduction_source) {
+          batch.upgradeDeductionSource = (r as any).upgrade_deduction_source;
+        }
+        batch.primaryPaymentStatus = r.payment_status;
+        batch.status = 'processing';
+      }
       if ((r as any).correction_requested) {
         batch.correctionRequested = true;
         if ((r as any).correction_reason) batch.correctionReason = (r as any).correction_reason;
@@ -1724,11 +1741,17 @@ export default function CampRegistrationsAdminPage() {
     setBatchVerifyError(null);
 
     try {
-      const res = await verifyAndApproveCampBatchAction(verifyingBatch.batchId, {
-        transactionId: batchVerifyTxnId.trim(),
-        receivedDate: batchVerifyDate.trim(),
-        remarks: batchVerifyRemarks.trim() || undefined,
-      });
+      const res = verifyingBatch.hasPendingUpgrade && verifyingBatch.primaryPaymentStatus === 'completed'
+        ? await verifyAndApproveAccommodationUpgradeAction(verifyingBatch.batchId, {
+            transactionId: batchVerifyTxnId.trim(),
+            receivedDate: batchVerifyDate.trim(),
+            remarks: batchVerifyRemarks.trim() || undefined,
+          })
+        : await verifyAndApproveCampBatchAction(verifyingBatch.batchId, {
+            transactionId: batchVerifyTxnId.trim(),
+            receivedDate: batchVerifyDate.trim(),
+            remarks: batchVerifyRemarks.trim() || undefined,
+          });
 
       if (res.success) {
         setRegistrations(prev =>
@@ -3493,15 +3516,11 @@ export default function CampRegistrationsAdminPage() {
               await loadData();
             }}
             onBulkCorrectionWaitingList={async (regIds, reason) => {
-              let count = 0;
-              for (const id of regIds) {
-                const res = await requestCorrectionCampRegistrationAction(id, reason);
-                if (res.success) count++;
-              }
-              if (count > 0) {
-                toast.success(`Requested correction for ${count} registration(s) and emailed the form submitter.`);
+              const res = await requestCampAccommodationCorrectionAction(regIds, reason);
+              if (res.success) {
+                toast.success(`Requested accommodation correction for ${res.count || regIds.length} registration(s) and emailed the submitter.`);
               } else {
-                toast.error('Failed to request correction.');
+                toast.error(res.error || 'Failed to request accommodation correction.');
               }
               await loadData();
             }}

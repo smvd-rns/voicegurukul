@@ -17,11 +17,13 @@ import {
   getPendingSpotRegistrationForUser,
   markSpotRegistrationUsed,
 } from '@/lib/camps/spot-registration';
+import { ensureAccommodationCorrectionSchema } from '@/lib/camps/accommodation-correction';
 
 export async function POST(req: NextRequest) {
   let body: any = null;
   try {
     body = await req.json();
+    await ensureAccommodationCorrectionSchema();
     const {
       campId,
       entries,
@@ -820,7 +822,8 @@ export async function POST(req: NextRequest) {
           is_waiting_list, hotel_receipt_url, hotel_name,
           verified_at, verified_by,
           submitted_by_user_id, submitted_by_email,
-          is_spot_registration, spot_invited_by, spot_registration_id
+          is_spot_registration, spot_invited_by, spot_registration_id,
+          accommodation_status, original_paid_amount
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9,
@@ -835,7 +838,8 @@ export async function POST(req: NextRequest) {
           $41, $42, $43,
           $44, $45,
           $46, $47,
-          $48, $49, $50
+          $48, $49, $50,
+          $51, $52
         ) RETURNING *
       `;
 
@@ -872,7 +876,7 @@ export async function POST(req: NextRequest) {
         entryDiscountAmount,
         cleanCouponCode,
         paymentMethod,
-        Boolean(entry.is_waiting_list || entry.isWaitingList) ? 'waiting_list' : paymentStatus,
+        paymentStatus,
         paymentMethod === 'RAZORPAY' ? razorpay_payment_id : (cleanCouponCode ? `COUPON_${cleanCouponCode}` : (isItt ? transactionRef : null)),
         paymentMethod === 'RAZORPAY' ? razorpay_order_id : null,
         paymentMethod === 'IDT' ? deductionSource : (deductionSource || (cleanCouponCode ? `Coupon: ${cleanCouponCode}` : (paymentMethod === 'ROLE_WAIVER' ? 'Role Waiver' : null))),
@@ -889,7 +893,9 @@ export async function POST(req: NextRequest) {
         submittedByEmail,
         Boolean(spotInvite),
         spotInvite?.invited_by || null,
-        spotInvite?.id || null
+        spotInvite?.id || null,
+        Boolean(entry.is_waiting_list || entry.isWaitingList) ? 'pending_outside' : 'approved',
+        entryTotalCost
       ];
 
       const res = await query(sql, values);
