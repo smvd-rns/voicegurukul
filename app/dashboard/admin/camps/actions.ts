@@ -11,6 +11,7 @@ import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
 import { Camp, CampRegistration, CampRefundRequest, CampAuditTransaction, CampAdminAllocation } from '@/types';
 import { buildMealMatrix, sortMealDays, parseMealDayToIso, calculateDynamicCampCost, isCampLateFeeActive } from '@/lib/camp-cost';
+import { calculateCampRefundForRegistrations } from '@/lib/camp-refund';
 import { revalidatePath } from 'next/cache';
 import { autoCompleteCampOrderRegistration } from '@/lib/camps/auto-register';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
@@ -2266,91 +2267,37 @@ export async function submitCampRefundRequestAction(
       }
     }
 
-    // 3. Determine applicable refund tier by current date (local date YYYY-MM-DD)
-    const today = new Date();
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const rules = refundConfig.refund_policy_rules || [];
+    // 3. Calculate per-registration refund (supports pre-camp date tiers + during-camp per-sub-camp rules)
+    const refundCalc = calculateCampRefundForRegistrations(camp, regs);
+    const baseRefundPercent = refundCalc.baseRefundPercent;
+    const tierLabel = refundCalc.tierLabel;
 
-    // Sort rules by cutoff_date ascending, with empty cutoff (fallback) last
-    const sortedRules = [...rules].sort((a, b) => {
-      if (!a.cutoff_date) return 1;
-      if (!b.cutoff_date) return -1;
-      return a.cutoff_date.localeCompare(b.cutoff_date);
-    });
+    const totalOriginalAmount = refundCalc.totalOriginalAmount;
+    const totalBaseFeeRefund = refundCalc.totalBaseFeeRefund;
+    const totalMealRefund = refundCalc.totalMealRefund;
+    const totalAccRefund = refundCalc.totalAccRefund;
+    const totalLateFee = refundCalc.totalLateFee;
+    const calculatedRefundAmount = refundCalc.totalRefundAmount;
 
-    let matchedTier = sortedRules.find(r => r.cutoff_date && todayStr <= r.cutoff_date);
-    if (!matchedTier && sortedRules.length > 0) {
-      // Use fallback tier without cutoff_date or the last tier
-      matchedTier = sortedRules.find(r => !r.cutoff_date) || sortedRules[sortedRules.length - 1];
-    }
-
-    const baseRefundPercent = matchedTier ? Number(matchedTier.refund_percent) : 100;
-    const tierLabel = matchedTier ? matchedTier.label : `Standard Policy (${baseRefundPercent}% Refund)`;
-
-    let totalOriginalAmount = 0;
-    let totalBaseFeeRefund = 0;
-    let totalMealRefund = 0;
-    let totalAccRefund = 0;
-    let totalLateFee = 0;
-
-    const cancelledRegistrationsSummary: any[] = [];
-
-    for (const reg of regs) {
-      const originalTotal = Number(reg.total_cost || 0);
-      const discount = Number(reg.discount_amount || 0);
-      const isFree = ['COUPON', 'ROLE_WAIVER', 'FREE'].includes((reg.payment_method || '').toUpperCase()) || discount >= originalTotal;
-      const actualPaid = isFree ? 0 : Math.max(0, originalTotal - discount);
-      totalOriginalAmount += actualPaid;
-
-      const lateFee = Number(reg.late_fee || 0);
-      totalLateFee += lateFee;
-
-      const entryCost = Number(reg.entry_cost || 0);
-      const netEntryCost = Math.max(0, entryCost - discount);
-
-      const mealCost = Number(reg.meal_cost || 0);
-      const accCost = Number(reg.acc_cost || 0) + Number(reg.ac_cost || 0);
-
-      // Base fee is any net fee excluding meals, stay, and late fee
-      const baseCost = Math.max(0, netEntryCost - mealCost - accCost);
-
-      // For 100% free passes / role waivers (volunteers, mentors, full coupons), refund is strictly ₹0
-      const thisBaseRefund = isFree ? 0 : Math.round(baseCost * (baseRefundPercent / 100));
-      totalBaseFeeRefund += thisBaseRefund;
-
-      const thisMealRefund = (!isFree && refundConfig.refund_meals !== false)
-        ? Math.round(mealCost * (baseRefundPercent / 100))
-        : 0;
-      totalMealRefund += thisMealRefund;
-
-      const thisAccRefund = (!isFree && refundConfig.refund_accommodation !== false)
-        ? Math.round(accCost * (baseRefundPercent / 100))
-        : 0;
-      totalAccRefund += thisAccRefund;
-
-      // Refund can strictly NEVER exceed actual net cash paid by devotee (minus non-refundable late fee)
-      const maxEligible = Math.max(0, actualPaid - lateFee);
-      const regRefund = Math.min(maxEligible, thisBaseRefund + thisMealRefund + thisAccRefund);
-
-      cancelledRegistrationsSummary.push({
-        reg_id: reg.id,
-        participant_name: reg.participant_name,
-        camp_track: reg.camp_track,
-        original_total: originalTotal,
-        actual_paid: actualPaid,
-        discount_amount: discount,
-        base_cost: baseCost,
-        meal_cost: mealCost,
-        acc_cost: accCost,
-        late_fee: lateFee,
-        refund_amount: regRefund,
-        voice_name: reg.voice_name || null,
-        parent_temple: reg.parent_temple || null,
-        notes: isFree ? 'Free pass / 100% waiver (₹0 refund)' : lateFee > 0 ? `Late fee ₹${lateFee} non-refundable` : undefined
-      });
-    }
-
-    const calculatedRefundAmount = Math.min(Math.max(0, totalOriginalAmount - totalLateFee), totalBaseFeeRefund + totalMealRefund + totalAccRefund);
+    const cancelledRegistrationsSummary = refundCalc.registrations.map((r) => ({
+      reg_id: r.reg_id,
+      participant_name: r.participant_name,
+      camp_track: r.camp_track,
+      original_total: r.original_total,
+      actual_paid: r.actual_paid,
+      discount_amount: r.discount_amount,
+      base_cost: r.base_cost,
+      meal_cost: r.meal_cost,
+      acc_cost: r.acc_cost,
+      late_fee: r.late_fee,
+      refund_amount: r.refund_amount,
+      refund_percent: r.refund_percent,
+      policy_mode: r.policy_mode,
+      tier_label: r.tier_label,
+      voice_name: r.voice_name,
+      parent_temple: r.parent_temple,
+      notes: r.notes
+    }));
 
     // 4. Insert Refund Request
     const insertSql = `
@@ -2400,42 +2347,72 @@ export async function submitCampRefundRequestAction(
       cancelled_by_role: cancelledByRole,
     };
 
-    const insertRes = await query(insertSql, [
-      data.campId,
-      primaryReg.id,
-      primaryReg.group_id || null,
-      data.poc_name || primaryReg.poc_name,
-      data.poc_contact || primaryReg.poc_contact,
-      data.email || primaryReg.email,
-      data.cancellation_type,
-      JSON.stringify(cancelledRegistrationsSummary),
-      totalOriginalAmount,
-      calculatedRefundAmount,
-      JSON.stringify(breakdown),
-      data.payout_type,
-      data.upi_id?.trim() || null,
-      data.account_name?.trim() || null,
-      data.account_number?.trim() || null,
-      data.bank_name?.trim() || null,
-      data.ifsc_code?.trim() || null,
-      data.reason?.trim() || null,
-      initialAdminNote
-    ]);
+    // 4 & 5. Atomically lock registrations, insert refund request, and mark registrations cancelled
+    const client = await pool.connect();
+    let newRefundReq: any;
+    try {
+      await client.query('BEGIN');
 
-    const newRefundReq = insertRes.rows[0];
+      const lockRes = await client.query(
+        `SELECT id, participant_name, is_cancelled, payment_status
+         FROM camp_registrations
+         WHERE id = ANY($1::uuid[]) AND camp_id = $2
+         FOR UPDATE`,
+        [data.cancelled_reg_ids, data.campId]
+      );
+      for (const lockedReg of lockRes.rows) {
+        if (lockedReg.is_cancelled || lockedReg.payment_status === 'refunded') {
+          await client.query('ROLLBACK');
+          return {
+            success: false,
+            error: `Attendee "${lockedReg.participant_name}" has already been cancelled/refunded.`
+          };
+        }
+      }
 
-    // 5. Update camp_registrations to mark as cancelled
-    await query(
-      `UPDATE camp_registrations
-       SET is_cancelled = true,
-           cancellation_id = $1,
-           cancelled_at = NOW(),
-           cancellation_reason = $2,
-           payment_status = 'pending',
-           updated_at = NOW()
-       WHERE id = ANY($3::uuid[])`,
-      [newRefundReq.id, data.reason || 'Devotee cancellation request', data.cancelled_reg_ids]
-    );
+      const insertRes = await client.query(insertSql, [
+        data.campId,
+        primaryReg.id,
+        primaryReg.group_id || null,
+        data.poc_name || primaryReg.poc_name,
+        data.poc_contact || primaryReg.poc_contact,
+        data.email || primaryReg.email,
+        data.cancellation_type,
+        JSON.stringify(cancelledRegistrationsSummary),
+        totalOriginalAmount,
+        calculatedRefundAmount,
+        JSON.stringify(breakdown),
+        data.payout_type,
+        data.upi_id?.trim() || null,
+        data.account_name?.trim() || null,
+        data.account_number?.trim() || null,
+        data.bank_name?.trim() || null,
+        data.ifsc_code?.trim() || null,
+        data.reason?.trim() || null,
+        initialAdminNote
+      ]);
+
+      newRefundReq = insertRes.rows[0];
+
+      await client.query(
+        `UPDATE camp_registrations
+         SET is_cancelled = true,
+             cancellation_id = $1,
+             cancelled_at = NOW(),
+             cancellation_reason = $2,
+             payment_status = 'pending',
+             updated_at = NOW()
+         WHERE id = ANY($3::uuid[]) AND camp_id = $4`,
+        [newRefundReq.id, data.reason || 'Devotee cancellation request', data.cancelled_reg_ids, data.campId]
+      );
+
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
     revalidatePath(`/dashboard/admin/camps/${data.campId}/registrations`);
     return {

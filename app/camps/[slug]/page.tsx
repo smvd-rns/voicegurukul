@@ -22,6 +22,7 @@ import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
 import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRoleWaiver, CampRefundRequest } from '@/types';
 import { calculateDynamicCampCost, CalculatedCostResult, isCampLateFeeActive, parseISTDate } from '@/lib/camp-cost';
+import { calculateCampRefundForRegistrations } from '@/lib/camp-refund';
 import { lookupCampRegistrationsAction, submitCampRefundRequestAction, cancelPendingIdtRegistrationAction, getCenterDevoteesForCampRegistrationAction, getUserCampRegistrationsAction, validateCampCouponAction, getCampAccommodationCapacityStatusAction, checkDevoteePendingPaymentAction } from '@/app/dashboard/admin/camps/actions';
 import PhoneInputWithCountry from '@/components/ui/PhoneInputWithCountry';
 import { validatePhoneNumber } from '@/lib/utils/phone-validation';
@@ -675,65 +676,11 @@ export default function PublicCampRegistrationPage() {
 
   const computeLiveRefund = () => {
     if (!cancelRegs || selectedRegIdsToCancel.length === 0 || !camp) {
-      return { totalRefund: 0, baseRefund: 0, mealRefund: 0, accRefund: 0, originalTotal: 0, totalPaidAtCheckout: 0, tierLabel: '', baseRefundPercent: 100, surchargePercent: 0, gatewayFee: 0, cancellationFee: 0 };
+      return { totalRefund: 0, baseRefund: 0, mealRefund: 0, accRefund: 0, originalTotal: 0, totalPaidAtCheckout: 0, tierLabel: '', baseRefundPercent: 100, surchargePercent: 0, gatewayFee: 0, totalLateFee: 0, policyDeduction: 0, cancellationFee: 0 };
     }
 
     const selectedRegs = cancelRegs.filter(r => selectedRegIdsToCancel.includes(r.id!));
-    const refundConfig = camp.refund_config || {
-      enable_refunds: true,
-      refund_policy_rules: [],
-      refund_meals: true,
-      refund_accommodation: true
-    };
-
-    // Determine applicable refund tier by current date (local date YYYY-MM-DD)
-    const today = new Date();
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const rules = refundConfig.refund_policy_rules || [];
-    const sortedRules = [...rules].sort((a, b) => {
-      if (!a.cutoff_date) return 1;
-      if (!b.cutoff_date) return -1;
-      return a.cutoff_date.localeCompare(b.cutoff_date);
-    });
-
-    let matchedTier = sortedRules.find(r => r.cutoff_date && todayStr <= r.cutoff_date);
-    if (!matchedTier && sortedRules.length > 0) {
-      matchedTier = sortedRules.find(r => !r.cutoff_date) || sortedRules[sortedRules.length - 1];
-    }
-
-    const baseRefundPercent = matchedTier ? Number(matchedTier.refund_percent) : 100;
-    const tierLabel = matchedTier ? matchedTier.label : `Standard Policy (${baseRefundPercent}% Refund)`;
-
-    let originalTotal = 0;
-    let baseRefund = 0;
-    let mealRefund = 0;
-    let accRefund = 0;
-
-    for (const reg of selectedRegs) {
-      const orig = Number(reg.total_cost || 0);
-      const discount = Number(reg.discount_amount || 0);
-      const isFree = ['COUPON', 'ROLE_WAIVER', 'FREE'].includes((reg.payment_method || '').toUpperCase()) || discount >= orig;
-      const actualPaid = isFree ? 0 : Math.max(0, orig - discount);
-      originalTotal += actualPaid;
-
-      const entryCost = Number(reg.entry_cost || 0);
-      const netEntryCost = Math.max(0, entryCost - discount);
-
-      const mealCost = Number(reg.meal_cost || 0);
-      const accCost = Number(reg.acc_cost || 0) + Number(reg.ac_cost || 0);
-
-      // Base fee is any net fee excluding meals & accommodation (e.g. token fee, camp overhead)
-      const baseCost = Math.max(0, netEntryCost - mealCost - accCost);
-      const thisBaseRefund = isFree ? 0 : Math.round(baseCost * (baseRefundPercent / 100));
-      baseRefund += thisBaseRefund;
-
-      if (!isFree && refundConfig.refund_meals !== false) {
-        mealRefund += Math.round(mealCost * (baseRefundPercent / 100));
-      }
-      if (!isFree && refundConfig.refund_accommodation !== false) {
-        accRefund += Math.round(accCost * (baseRefundPercent / 100));
-      }
-    }
+    const calc = calculateCampRefundForRegistrations(camp, selectedRegs);
 
     const isAllTransferOrFree = selectedRegs.length > 0 && selectedRegs.every(r =>
       ['INTER_TEMPLE_TRANSFER', 'ITT', 'IDT', 'COUPON', 'ROLE_WAIVER', 'FREE'].includes((r.payment_method || '').toUpperCase())
@@ -744,12 +691,28 @@ export default function PublicCampRegistrationPage() {
       0
     );
     const surchargePercent = isAllTransferOrFree ? 0 : configuredSurcharge;
-    const gatewayFee = Math.round(originalTotal * (surchargePercent / 100));
-    const totalPaidAtCheckout = originalTotal + gatewayFee;
-    const totalRefund = Math.min(originalTotal, baseRefund + mealRefund + accRefund);
-    const cancellationFee = Math.max(0, originalTotal - totalRefund);
+    const gatewayFee = Math.round(calc.totalOriginalAmount * (surchargePercent / 100));
+    const totalPaidAtCheckout = calc.totalOriginalAmount + gatewayFee;
+    const totalRefund = calc.totalRefundAmount;
+    const totalLateFee = calc.totalLateFee;
+    const policyDeduction = Math.max(0, calc.totalOriginalAmount - totalLateFee - totalRefund);
+    const cancellationFee = Math.max(0, calc.totalOriginalAmount - totalRefund);
 
-    return { totalRefund, baseRefund, mealRefund, accRefund, originalTotal, totalPaidAtCheckout, tierLabel, baseRefundPercent, surchargePercent, gatewayFee, cancellationFee };
+    return {
+      totalRefund,
+      baseRefund: calc.totalBaseFeeRefund,
+      mealRefund: calc.totalMealRefund,
+      accRefund: calc.totalAccRefund,
+      originalTotal: calc.totalOriginalAmount,
+      totalPaidAtCheckout,
+      tierLabel: calc.tierLabel,
+      baseRefundPercent: calc.baseRefundPercent,
+      surchargePercent,
+      gatewayFee,
+      totalLateFee,
+      policyDeduction,
+      cancellationFee
+    };
   };
 
   const handleSubmitCancellation = async (e: React.FormEvent) => {
@@ -4533,25 +4496,33 @@ return (
                             <span className="font-bold text-slate-700">-₹{live.gatewayFee.toLocaleString('en-IN')}</span>
                           </div>
                           <div className="flex justify-between pt-0.5 border-t border-sky-200 text-sky-950 font-bold">
-                            <span>Camp Base Fee:</span>
+                            <span>Net Camp Amount Paid:</span>
                             <span className="font-black text-sky-900">₹{live.originalTotal.toLocaleString('en-IN')}</span>
                           </div>
                         </div>
                       ) : (
                         <div className="bg-sky-50/90 border border-sky-200 rounded-lg p-2 flex justify-between text-[11px] sm:text-xs text-slate-800 font-bold">
-                          <span>Camp Base Fee Paid:</span>
+                          <span>Camp Amount Paid:</span>
                           <span className="font-black text-sky-900">₹{live.originalTotal.toLocaleString('en-IN')}</span>
                         </div>
                       )}
 
-                      {/* Section Division 2: Policy Fee Deduction (Soft Rose Card) */}
-                      {live.cancellationFee > 0 && (
+                      {/* Late fee non-refundable deduction if any */}
+                      {live.totalLateFee > 0 && (
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex justify-between text-[11px] sm:text-xs text-amber-950 font-medium">
+                          <span>Late Registration Fee (Non-refundable):</span>
+                          <span className="font-bold text-amber-900">-₹{live.totalLateFee.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+
+                      {/* Section Division 2: Policy Fee Deduction (Soft Rose Card, excluding late fee) */}
+                      {live.policyDeduction > 0 && (
                         <div className="bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-[11px] sm:text-xs">
                           <div className="flex items-center gap-1.5 text-rose-950 font-bold truncate">
                             <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                            <span className="truncate">Policy Deduction ({100 - live.baseRefundPercent}%):</span>
+                            <span className="truncate">Policy Deduction ({100 - live.baseRefundPercent}% / Lockout):</span>
                           </div>
-                          <span className="font-black text-rose-700 shrink-0">-₹{live.cancellationFee.toLocaleString('en-IN')}</span>
+                          <span className="font-black text-rose-700 shrink-0">-₹{live.policyDeduction.toLocaleString('en-IN')}</span>
                         </div>
                       )}
 
@@ -4566,9 +4537,13 @@ return (
                             <span>Total Net Refund Due:</span>
                           </div>
                           <span className="text-[9.5px] sm:text-[10px] text-emerald-100 block truncate font-medium">
-                            {live.gatewayFee > 0
-                              ? `₹${live.totalPaidAtCheckout} paid − ₹${live.gatewayFee} gateway − ₹${live.cancellationFee} deduction`
-                              : `Net eligible payout to your destination`}
+                            {(() => {
+                              const parts = [`₹${live.totalPaidAtCheckout} paid`];
+                              if (live.gatewayFee > 0) parts.push(`− ₹${live.gatewayFee} gateway`);
+                              if (live.totalLateFee > 0) parts.push(`− ₹${live.totalLateFee} late fee`);
+                              if (live.policyDeduction > 0) parts.push(`− ₹${live.policyDeduction} policy`);
+                              return parts.length > 1 ? `${parts.join(' ')} = ₹${live.totalRefund}` : 'Net eligible payout to your destination';
+                            })()}
                           </span>
                         </div>
                         <span className="text-lg sm:text-xl font-black text-white shrink-0">

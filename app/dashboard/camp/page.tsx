@@ -21,6 +21,7 @@ import {
 import { useAuth } from '@/components/providers/AuthProvider';
 import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRefundRequest } from '@/types';
 import { calculateDynamicCampCost, CalculatedCostResult, formatParticipantDateRange } from '@/lib/camp-cost';
+import { calculateCampRefundForRegistrations } from '@/lib/camp-refund';
 import { isCampManagerialUser, userHasEligibleRole } from '@/lib/utils/roles';
 import { buildCampDates, matchCampDateToIndex } from '@/lib/utils/camp-capacity';
 import { toast } from 'react-hot-toast';
@@ -2865,66 +2866,15 @@ const computeLiveRefund = () => {
   }
 
   const selectedRegs = cancelRegs.filter(r => selectedRegIdsToCancel.includes(r.id!));
-  const refundConfig = cancelCamp.refund_config || {
-    enable_refunds: true,
-    refund_policy_rules: [],
-    refund_meals: true,
-    refund_accommodation: true
-  };
+  const calc = calculateCampRefundForRegistrations(cancelCamp, selectedRegs);
 
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const rules = refundConfig.refund_policy_rules || [];
-  const sortedRules = [...rules].sort((a, b) => {
-    if (!a.cutoff_date) return 1;
-    if (!b.cutoff_date) return -1;
-    return a.cutoff_date.localeCompare(b.cutoff_date);
-  });
-
-  let matchedTier = sortedRules.find(r => r.cutoff_date && todayStr <= r.cutoff_date);
-  if (!matchedTier && sortedRules.length > 0) {
-    matchedTier = sortedRules.find(r => !r.cutoff_date) || sortedRules[sortedRules.length - 1];
-  }
-
-  const baseRefundPercent = matchedTier ? Number(matchedTier.refund_percent) : (sortedRules.length > 0 ? 0 : 100);
-  const tierLabel = matchedTier
-    ? (matchedTier.label || `${baseRefundPercent}% Refund Tier`)
-    : (sortedRules.length > 0 ? '0% Refund (Deadline Passed)' : 'Standard Policy (100% Refund)');
-
-  let originalTotal = 0;
-  let baseRefund = 0;
-  let mealRefund = 0;
-  let accRefund = 0;
-  let totalLateFee = 0;
-
-  for (const reg of selectedRegs) {
-    const orig = Number(reg.total_cost || 0);
-    const discount = Number(reg.discount_amount || 0);
-    const isFree = ['COUPON', 'ROLE_WAIVER', 'FREE'].includes((reg.payment_method || '').toUpperCase()) || discount >= orig;
-    const actualPaid = isFree ? 0 : Math.max(0, orig - discount);
-    originalTotal += actualPaid;
-
-    const lateFee = Number(reg.late_fee || 0);
-    totalLateFee += lateFee;
-
-    const entryCost = Number(reg.entry_cost || 0);
-    const netEntryCost = Math.max(0, entryCost - discount);
-
-    const mealCost = Number(reg.meal_cost || 0);
-    const accCost = Number(reg.acc_cost || 0) + Number(reg.ac_cost || 0);
-
-    // Base fee is any net fee excluding meals, stay, and late fee
-    const baseCost = Math.max(0, netEntryCost - mealCost - accCost);
-    const thisBaseRefund = isFree ? 0 : Math.round(baseCost * (baseRefundPercent / 100));
-    baseRefund += thisBaseRefund;
-
-    if (!isFree && refundConfig.refund_meals !== false) {
-      mealRefund += Math.round(mealCost * (baseRefundPercent / 100));
-    }
-    if (!isFree && refundConfig.refund_accommodation !== false) {
-      accRefund += Math.round(accCost * (baseRefundPercent / 100));
-    }
-  }
+  const originalTotal = calc.totalOriginalAmount;
+  const baseRefund = calc.totalBaseFeeRefund;
+  const mealRefund = calc.totalMealRefund;
+  const accRefund = calc.totalAccRefund;
+  const totalLateFee = calc.totalLateFee;
+  const baseRefundPercent = calc.baseRefundPercent;
+  const tierLabel = calc.tierLabel;
 
   const isAllTransferOrFree = selectedRegs.length > 0 && selectedRegs.every(r =>
     ['INTER_TEMPLE_TRANSFER', 'ITT', 'IDT', 'COUPON', 'ROLE_WAIVER', 'FREE'].includes((r.payment_method || '').toUpperCase())
@@ -2939,24 +2889,20 @@ const computeLiveRefund = () => {
   const surchargePercent = isAllTransferOrFree ? 0 : configuredSurcharge;
   const gatewayFee = Math.round(originalTotal * (surchargePercent / 100));
   const totalPaidAtCheckout = originalTotal + gatewayFee;
-  // Late registration fee is strictly non-refundable per camp policy, and refund cannot exceed actual paid
-  const maxEligible = Math.max(0, originalTotal - totalLateFee);
-  const totalRefund = Math.min(maxEligible, baseRefund + mealRefund + accRefund);
+  const totalRefund = calc.totalRefundAmount;
+  // Separate policy deduction from non-refundable late fee so UI line items sum cleanly without double-counting
+  const policyDeduction = Math.max(0, originalTotal - totalLateFee - totalRefund);
   const cancellationFee = Math.max(0, originalTotal - totalRefund);
 
   let reasonExplanation = '';
-  if (baseRefundPercent === 0) {
-    const cutoffInfo = sortedRules.length > 0 && sortedRules[0]?.cutoff_date
-      ? `the refund deadline of ${new Date(sortedRules[0].cutoff_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-      : 'the camp refund deadline';
-    reasonExplanation = `Refund is ₹0 because cancellation is being requested after ${cutoffInfo}. As per camp policy, registrations cancelled after this date are non-refundable.`;
+  if (calc.hasDuringCamp || calc.hasAfterCamp) {
+    reasonExplanation = calc.tierLabel;
+  } else if (baseRefundPercent === 0) {
+    reasonExplanation = `Refund is ₹0 because cancellation is being requested after the camp refund deadline. As per camp policy, registrations cancelled after this date are non-refundable.`;
   } else if (baseRefundPercent < 100) {
-    const cutoffInfo = matchedTier?.cutoff_date
-      ? `before ${new Date(matchedTier.cutoff_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-      : 'during the current refund window';
-    reasonExplanation = `Under the camp policy for cancellations ${cutoffInfo}, a ${baseRefundPercent}% base fee refund applies (${100 - baseRefundPercent}% retained as cancellation fee).`;
+    reasonExplanation = `Under the camp policy (${tierLabel}), a ${baseRefundPercent}% refund applies (${100 - baseRefundPercent}% retained as cancellation fee).`;
   } else {
-    reasonExplanation = `Full refund tier applies. 100% of the base registration fee is eligible for refund.`;
+    reasonExplanation = `Full refund tier applies. 100% of the eligible camp fee is eligible for refund.`;
   }
 
   if (totalLateFee > 0) {
@@ -2976,6 +2922,7 @@ const computeLiveRefund = () => {
     surchargePercent,
     gatewayFee,
     cancellationFee,
+    policyDeduction,
     reasonExplanation
   };
 };
@@ -6866,25 +6813,14 @@ return (
                             <span className="font-bold text-slate-700">-₹{live.gatewayFee.toLocaleString('en-IN')}</span>
                           </div>
                           <div className="flex justify-between pt-0.5 border-t border-sky-200 text-sky-950 font-bold">
-                            <span>Camp Base Fee:</span>
+                            <span>Net Camp Amount Paid:</span>
                             <span className="font-black text-sky-900">₹{live.originalTotal.toLocaleString('en-IN')}</span>
                           </div>
                         </div>
                       ) : (
                         <div className="bg-sky-50/90 border border-sky-200 rounded-lg p-2 flex justify-between text-[11px] sm:text-xs text-slate-800 font-bold">
-                          <span>Camp Base Fee Paid:</span>
+                          <span>Camp Amount Paid:</span>
                           <span className="font-black text-sky-900">₹{live.originalTotal.toLocaleString('en-IN')}</span>
-                        </div>
-                      )}
-
-                      {/* Section Division 2: Policy Fee Deduction (Soft Rose Card) */}
-                      {live.cancellationFee > 0 && (
-                        <div className="bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-[11px] sm:text-xs">
-                          <div className="flex items-center gap-1.5 text-rose-950 font-bold truncate">
-                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                            <span className="truncate">Policy Deduction ({100 - live.baseRefundPercent}%):</span>
-                          </div>
-                          <span className="font-black text-rose-700 shrink-0">-₹{live.cancellationFee.toLocaleString('en-IN')}</span>
                         </div>
                       )}
 
@@ -6893,6 +6829,17 @@ return (
                         <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex justify-between text-[11px] sm:text-xs text-amber-950 font-medium">
                           <span>Late Registration Fee (Non-refundable):</span>
                           <span className="font-bold text-amber-900">-₹{live.totalLateFee.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+
+                      {/* Section Division 2: Policy Fee Deduction (Soft Rose Card, excluding late fee) */}
+                      {(live.policyDeduction ?? live.cancellationFee) > 0 && (
+                        <div className="bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-[11px] sm:text-xs">
+                          <div className="flex items-center gap-1.5 text-rose-950 font-bold truncate">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                            <span className="truncate">Policy Deduction ({100 - live.baseRefundPercent}% / Lockout):</span>
+                          </div>
+                          <span className="font-black text-rose-700 shrink-0">-₹{(live.policyDeduction ?? live.cancellationFee).toLocaleString('en-IN')}</span>
                         </div>
                       )}
 
@@ -6907,9 +6854,14 @@ return (
                             <span>Total Net Refund Due:</span>
                           </div>
                           <span className="text-[9.5px] sm:text-[10px] text-emerald-100 block truncate font-medium">
-                            {live.gatewayFee > 0
-                              ? `₹${live.totalPaidAtCheckout} paid − ₹${live.gatewayFee} gateway − ₹${live.cancellationFee} deduction`
-                              : `Net eligible payout to your destination`}
+                            {(() => {
+                              const pol = live.policyDeduction ?? live.cancellationFee;
+                              const parts = [`₹${live.totalPaidAtCheckout} paid`];
+                              if (live.gatewayFee > 0) parts.push(`− ₹${live.gatewayFee} gateway`);
+                              if (live.totalLateFee > 0) parts.push(`− ₹${live.totalLateFee} late fee`);
+                              if (pol > 0) parts.push(`− ₹${pol} policy`);
+                              return parts.length > 1 ? `${parts.join(' ')} = ₹${live.totalRefund}` : 'Net eligible payout to your destination';
+                            })()}
                           </span>
                         </div>
                         <span className="text-lg sm:text-xl font-black text-white shrink-0">
@@ -6922,7 +6874,7 @@ return (
                         {live.totalRefund === 0 ? (
                           <span className="text-rose-600 font-semibold">{live.reasonExplanation}</span>
                         ) : (
-                          <span>ℹ️ {live.baseRefundPercent}% base fee refund eligible • {selectedCamp?.refund_config?.refund_instructions ? 'Subject to camp refund instructions' : 'Transferred per camp payout policy'}</span>
+                          <span>ℹ️ {live.baseRefundPercent}% eligible refund applied • {selectedCamp?.refund_config?.refund_instructions ? 'Subject to camp refund instructions' : 'Transferred per camp payout policy'}</span>
                         )}
                       </div>
                     </div>
@@ -7270,10 +7222,25 @@ return (
           {(() => {
             const reg = viewingRefundStatus.reg;
             const ref = viewingRefundStatus.refund;
-            const originalPaid = Number(reg?.total_cost || ref?.original_total_amount || 0);
             const matchingAtt = ref?.cancelled_registrations?.find((cr: any) => cr.reg_id === reg?.id) as any;
+
+            const discount = Number(reg?.discount_amount || matchingAtt?.discount_amount || 0);
+            const rawTotal = Number(reg?.total_cost ?? matchingAtt?.original_total ?? ref?.original_total_amount ?? 0);
+            const isFree = ['COUPON', 'ROLE_WAIVER', 'FREE'].includes(String(reg?.payment_method || '').toUpperCase()) || discount >= rawTotal;
+            const netCampPaid = isFree
+              ? 0
+              : Number(matchingAtt?.actual_paid ?? Math.max(0, rawTotal - discount));
+
             const netRefund = matchingAtt ? Number(matchingAtt.refund_amount) : Number(ref?.refund_amount ?? 0);
             const lateFee = Number(reg?.late_fee || matchingAtt?.late_fee || (ref?.breakdown as any)?.late_fee || 0);
+            const mealCost = Number(reg?.meal_cost ?? matchingAtt?.meal_cost ?? 0);
+            const stayCost = Number(reg?.acc_cost ?? 0);
+            const acCost = Number(reg?.ac_cost ?? 0);
+            const storedAccCost = matchingAtt?.acc_cost !== undefined ? Number(matchingAtt.acc_cost) : (stayCost + acCost);
+            const baseCost = matchingAtt?.base_cost !== undefined
+              ? Number(matchingAtt.base_cost)
+              : Math.max(0, netCampPaid - mealCost - storedAccCost - lateFee);
+
             const isTransferOrFree = ['INTER_TEMPLE_TRANSFER', 'ITT', 'IDT', 'COUPON', 'ROLE_WAIVER', 'FREE'].includes(String(reg?.payment_method || '').toUpperCase());
             const configuredSurcharge = Number(
               reg?.camp_payment_config?.surcharge_percent ??
@@ -7282,8 +7249,10 @@ return (
               0
             );
             const surchargePercent = isTransferOrFree ? 0 : configuredSurcharge;
-            const gatewayFee = Math.round(originalPaid * (surchargePercent / 100));
-            const cancellationDeduction = Math.max(0, originalPaid - lateFee - netRefund);
+            const gatewayFee = Math.round(netCampPaid * (surchargePercent / 100));
+            const totalPaidAtCheckout = netCampPaid + gatewayFee;
+            const cancellationDeduction = Math.max(0, netCampPaid - lateFee - netRefund);
+            const appliedTierLabel = matchingAtt?.tier_label || (ref?.breakdown as any)?.tier_label || 'Per camp refund schedule';
 
             return (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
@@ -7293,24 +7262,36 @@ return (
 
                 <div className="space-y-1.5 pt-1">
                   <div className="flex justify-between py-0.5 text-slate-800">
-                    <span className="font-medium">Total Amount Paid by Attendee:</span>
-                    <span className="font-black text-slate-900">₹{originalPaid.toLocaleString('en-IN')}</span>
+                    <span className="font-semibold">Total Paid at Checkout:</span>
+                    <span className="font-black text-slate-900">₹{totalPaidAtCheckout.toLocaleString('en-IN')}</span>
                   </div>
 
-                  {/* Itemized Paid Breakdown if components present */}
-                  {(Number(reg?.meal_cost || 0) > 0 || Number(reg?.acc_cost || 0) > 0 || lateFee > 0) && (
-                    <div className="py-1 px-2 rounded-lg bg-slate-100/90 border border-slate-200/90 space-y-0.5 text-[10.5px] text-slate-600">
-                      <span className="font-bold text-[9px] uppercase tracking-wider text-slate-400 block mb-0.5">Contribution Components</span>
-                      {Number(reg?.meal_cost || 0) > 0 && (
+                  {/* Complete Itemized Paid Breakdown (sums exactly to Total Paid at Checkout) */}
+                  {(mealCost > 0 || stayCost > 0 || acCost > 0 || baseCost > 0 || lateFee > 0 || gatewayFee > 0 || discount > 0) && (
+                    <div className="py-1.5 px-2.5 rounded-lg bg-slate-100/90 border border-slate-200/90 space-y-0.5 text-[10.5px] text-slate-600">
+                      <span className="font-bold text-[9px] uppercase tracking-wider text-slate-400 block mb-0.5">What You Paid For</span>
+                      {mealCost > 0 && (
                         <div className="flex justify-between">
                           <span>Prasadam / Meals:</span>
-                          <span className="font-semibold text-slate-700">₹{Number(reg.meal_cost).toLocaleString('en-IN')}</span>
+                          <span className="font-semibold text-slate-700">₹{mealCost.toLocaleString('en-IN')}</span>
                         </div>
                       )}
-                      {Number(reg?.acc_cost || 0) > 0 && (
+                      {stayCost > 0 && (
                         <div className="flex justify-between">
                           <span>Accommodation / Stay:</span>
-                          <span className="font-semibold text-slate-700">₹{Number(reg.acc_cost).toLocaleString('en-IN')}</span>
+                          <span className="font-semibold text-slate-700">₹{stayCost.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+                      {acCost > 0 && (
+                        <div className="flex justify-between">
+                          <span>Facility / Other Stay Charges:</span>
+                          <span className="font-semibold text-slate-700">₹{acCost.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+                      {baseCost > 0 && (
+                        <div className="flex justify-between">
+                          <span>Camp Registration / Sub-Camp Fee:</span>
+                          <span className="font-semibold text-slate-700">₹{baseCost.toLocaleString('en-IN')}</span>
                         </div>
                       )}
                       {lateFee > 0 && (
@@ -7319,20 +7300,22 @@ return (
                           <span className="font-bold text-amber-900">₹{lateFee.toLocaleString('en-IN')}</span>
                         </div>
                       )}
+                      {discount > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-medium">
+                          <span>Coupon / Discount Applied:</span>
+                          <span className="font-bold">-₹{discount.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+                      {gatewayFee > 0 && (
+                        <div className="flex justify-between text-slate-600 pt-0.5 border-t border-slate-200/80">
+                          <span>Payment Gateway Fee ({surchargePercent}%):</span>
+                          <span className="font-semibold text-slate-700">₹{gatewayFee.toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {lateFee > 0 && (
-                    <div className="flex justify-between py-0.5 text-amber-900 bg-amber-50/80 px-2 py-1 rounded-lg border border-amber-200/80">
-                      <div>
-                        <span className="font-semibold">Late Registration Surcharge (Non-refundable):</span>
-                        <span className="block text-[9.5px] text-amber-700">Strictly non-refundable enrollment charge</span>
-                      </div>
-                      <span className="font-bold text-amber-900">-₹{lateFee.toLocaleString('en-IN')}</span>
-                    </div>
-                  )}
-
-                  {surchargePercent > 0 && (
+                  {gatewayFee > 0 && (
                     <div className="flex justify-between py-0.5 text-slate-600 border-t border-slate-200">
                       <div>
                         <span className="font-medium">Payment Gateway &amp; Processing Fee ({surchargePercent}%):</span>
@@ -7342,19 +7325,42 @@ return (
                     </div>
                   )}
 
+                  {lateFee > 0 && (
+                    <div className="flex justify-between py-0.5 text-amber-900 bg-amber-50/80 px-2 py-1 rounded-lg border border-amber-200/80">
+                      <div>
+                        <span className="font-semibold">Late Registration Fee (Non-refundable):</span>
+                        <span className="block text-[9.5px] text-amber-700">Strictly non-refundable enrollment charge</span>
+                      </div>
+                      <span className="font-bold text-amber-900">-₹{lateFee.toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+
                   {cancellationDeduction > 0 && (
                     <div className="flex justify-between py-0.5 text-rose-700 border-t border-slate-200">
                       <div>
-                        <span className="font-medium">Cancellation Fee / Deduction:</span>
-                        <span className="block text-[10px] text-rose-500">Per camp refund schedule</span>
+                        <span className="font-medium">Cancellation Policy Deduction:</span>
+                        <span className="block text-[10px] text-rose-500">{appliedTierLabel}</span>
                       </div>
                       <span className="font-bold text-rose-700">-₹{cancellationDeduction.toLocaleString('en-IN')}</span>
                     </div>
                   )}
 
-                  <div className="flex justify-between py-1.5 text-emerald-800 font-bold border-t-2 border-slate-300 text-sm">
-                    <span>Total Net Refund Processed:</span>
-                    <span className="text-base font-black text-emerald-700">₹{netRefund.toLocaleString('en-IN')}</span>
+                  <div className="pt-1.5 border-t-2 border-slate-300">
+                    <div className="flex justify-between text-emerald-800 font-bold text-sm">
+                      <span>{ref?.status === 'refunded' ? 'Total Net Refund Processed:' : 'Total Net Refund Due:'}</span>
+                      <span className="text-base font-black text-emerald-700">₹{netRefund.toLocaleString('en-IN')}</span>
+                    </div>
+                    {(gatewayFee > 0 || lateFee > 0 || cancellationDeduction > 0) && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        {(() => {
+                          const parts = [`₹${totalPaidAtCheckout} paid`];
+                          if (gatewayFee > 0) parts.push(`− ₹${gatewayFee} gateway`);
+                          if (lateFee > 0) parts.push(`− ₹${lateFee} late fee`);
+                          if (cancellationDeduction > 0) parts.push(`− ₹${cancellationDeduction} policy`);
+                          return `${parts.join(' ')} = ₹${netRefund}`;
+                        })()}
+                      </div>
+                    )}
                   </div>
 
                   {ref?.admin_notes && (

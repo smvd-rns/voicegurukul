@@ -75,9 +75,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ data: null, error: 'Valid RPC function name is required' }, { status: 400 });
       }
 
-      // RPC requires internal or authenticated session
+      // RPC requires internal or admin session + explicit allowlist
       if (!isInternalServer && !session) {
         return NextResponse.json({ data: null, error: 'Unauthorized: Login required for RPC calls' }, { status: 401 });
+      }
+      const ALLOWED_RPC_FUNCTIONS = new Set(['generate_membership_id']);
+      if (!isInternalServer && (!ALLOWED_RPC_FUNCTIONS.has(rpcFunc) || (!isSuperAdmin && !isHigherAdmin))) {
+        return NextResponse.json({ data: null, error: 'Forbidden: RPC function not permitted' }, { status: 403 });
       }
 
       const params: any[] = [];

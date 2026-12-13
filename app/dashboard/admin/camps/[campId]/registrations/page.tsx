@@ -2031,8 +2031,8 @@ export default function CampRegistrationsAdminPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#fafcff] p-3 sm:p-6 lg:p-8 text-slate-800">
-      <div className="max-w-7xl mx-auto space-y-3.5 sm:space-y-6">
+    <div className="min-h-screen bg-[#fafcff] p-3 sm:p-5 lg:p-6 text-slate-800">
+      <div className="w-full space-y-3.5 sm:space-y-6">
 
         {/* Header: Compact on Mobile */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 sm:pb-4 border-b border-slate-200/80">
@@ -3132,20 +3132,20 @@ export default function CampRegistrationsAdminPage() {
             ) : (
               <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200 text-[9px] sm:text-[10px] uppercase tracking-wider">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-100/90 text-slate-600 font-bold border-b-2 border-slate-200 text-[9.5px] sm:text-[10px] uppercase tracking-wider">
                       <tr>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4">Devotee / POC</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Original Payment</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Cancellation Details</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Reason</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-3">Payout Target</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Refund Due (₹)</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-center">Status</th>
-                        <th className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right">Actions</th>
+                        <th className="py-2 px-3">Devotee / POC</th>
+                        <th className="py-2 px-2.5">Original Payment</th>
+                        <th className="py-2 px-2.5">Cancellation Details</th>
+                        <th className="py-2 px-2.5">Reason</th>
+                        <th className="py-2 px-2.5">Payout Target</th>
+                        <th className="py-2 px-3 text-right">Refund Due (₹)</th>
+                        <th className="py-2 px-2.5 text-center">Status</th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y-2 divide-slate-200/80">
                       {filteredRefundRequests.map((req) => {
                         const isPending = req.status === 'pending';
                         const isRefunded = req.status === 'refunded';
@@ -3162,28 +3162,38 @@ export default function CampRegistrationsAdminPage() {
                         const cancelledByName = req.breakdown?.cancelled_by_name;
                         const cancelledByRole = req.breakdown?.cancelled_by_role;
 
+                        const rowAccent = isPending
+                          ? 'border-l-4 border-l-amber-400'
+                          : isRefunded
+                            ? 'border-l-4 border-l-emerald-400'
+                            : isAllReverted
+                              ? 'border-l-4 border-l-teal-400'
+                              : 'border-l-4 border-l-rose-300';
+
                         return (
-                          <tr key={req.id} className="hover:bg-slate-50/70 transition-colors">
+                          <tr key={req.id} className={`${rowAccent} bg-white even:bg-slate-50/70 hover:bg-amber-50/30 transition-colors align-top`}>
                             {/* Devotee / POC & Center */}
-                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-4">
-                              <div className="font-bold text-slate-900">{req.poc_name}</div>
-                              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                                <Phone className="w-3 h-3 text-slate-400" />
-                                <span>{req.poc_contact}</span>
+                            <td className="py-2 px-3">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900">{req.poc_name}</span>
+                                <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                                  <Phone className="w-2.5 h-2.5 text-slate-400" />
+                                  {req.poc_contact}
+                                </span>
                               </div>
-                              <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
+                              <div className="text-[10px] text-slate-400 truncate max-w-[190px]">
                                 {req.email}
                               </div>
                               {(origPay.voiceName || origPay.parentTemple) && (
                                 <div className="mt-1 flex flex-wrap items-center gap-1">
                                   {origPay.voiceName && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold truncate max-w-[150px]" title={`Center: ${origPay.voiceName}`}>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold truncate max-w-[140px]" title={`Center: ${origPay.voiceName}`}>
                                       <Building2 className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
                                       <span className="truncate">{origPay.voiceName}</span>
                                     </span>
                                   )}
                                   {origPay.parentTemple && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-medium truncate max-w-[140px]" title={`Temple: ${origPay.parentTemple}`}>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-medium truncate max-w-[130px]" title={`Temple: ${origPay.parentTemple}`}>
                                       {origPay.parentTemple}
                                     </span>
                                   )}
@@ -3192,7 +3202,7 @@ export default function CampRegistrationsAdminPage() {
                             </td>
 
                             {/* Original Payment */}
-                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                            <td className="py-2 px-2.5">
                               {(() => {
                                 if (origPay.isIdt) {
                                   return (
@@ -3290,45 +3300,61 @@ export default function CampRegistrationsAdminPage() {
                             </td>
 
                             {/* Cancellation Details */}
-                            <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
+                            <td className="py-2 px-2.5">
                               <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                                <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] sm:text-[11px] font-bold whitespace-nowrap">
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] font-bold whitespace-nowrap">
                                   {req.cancellation_type === 'PARTIAL_ATTENDEES'
                                     ? `${attendeeCount} Batch Devotee(s)`
                                     : req.cancellation_type === 'PARTIAL_DAYS'
                                       ? 'Modified Days / Itinerary'
                                       : 'Full Cancellation'}
                                 </span>
+                                {(req.breakdown?.tier_label || req.breakdown?.base_refund_percent !== undefined) && (
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-full border text-[9.5px] font-bold max-w-[230px] truncate ${
+                                      Number(req.refund_amount || 0) === 0
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : Number(req.breakdown?.base_refund_percent ?? 100) < 100
+                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}
+                                    title={req.breakdown?.tier_label || `${req.breakdown?.base_refund_percent}% Refund`}
+                                  >
+                                    {req.breakdown?.tier_label || `${req.breakdown?.base_refund_percent}% Refund`}
+                                  </span>
+                                )}
                                 {revertedCount > 0 && (
                                   <span className="inline-block px-1.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[9.5px] font-bold whitespace-nowrap">
                                     {revertedCount} Restored
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-600 font-medium line-clamp-2 max-w-[210px]" title={attendeeNames}>
+                              <div className="text-[11px] text-slate-700 font-medium line-clamp-1 max-w-[240px]" title={attendeeNames}>
                                 {attendeeNames}
                               </div>
-                              {cancelledByName && (
-                                <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1">
-                                  <span className="text-slate-400">Cancelled by:</span>
-                                  <span className="font-semibold text-slate-700">{cancelledByName}</span>
-                                  {cancelledByRole && (
-                                    <span className="px-1 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-bold">
-                                      {cancelledByRole}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                              {attendeeCount > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setManageRefundPassesModal(req)}
-                                  className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
-                                >
-                                  <RotateCcw className="w-2.5 h-2.5" />
-                                  <span>{attendeeCount > 1 ? `Manage / Restore (${attendeeCount})` : 'Restore Pass'}</span>
-                                </button>
-                              )}
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px]">
+                                {cancelledByName && (
+                                  <span className="text-slate-500 inline-flex items-center gap-1">
+                                    <span className="text-slate-400">By:</span>
+                                    <span className="font-semibold text-slate-700">{cancelledByName}</span>
+                                    {cancelledByRole && (
+                                      <span className="px-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9px] font-bold">
+                                        {cancelledByRole}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                {attendeeCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setManageRefundPassesModal(req)}
+                                    className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-2.5 h-2.5" />
+                                    <span>{attendeeCount > 1 ? `Manage / Restore (${attendeeCount})` : 'Restore Pass'}</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
 
                             {/* Reason */}

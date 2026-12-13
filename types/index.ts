@@ -571,6 +571,9 @@ export interface CampRefundConfig {
   refund_meals: boolean;
   refund_accommodation: boolean;
   refund_instructions?: string;
+  enable_during_camp_rule?: boolean;
+  during_camp_lockout_days?: number; // Default 2: today (day of cancel) + next day = 0% refund
+  during_camp_refund_percent?: number; // Refund % for remaining eligible days (e.g. 30)
 }
 
 export interface CampRefundRequest {

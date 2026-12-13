@@ -415,7 +415,10 @@ export default function AdminCampsPage() {
       ] as CampRefundTier[],
       refund_meals: true,
       refund_accommodation: true,
-      refund_instructions: 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.'
+      refund_instructions: 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.',
+      enable_during_camp_rule: false,
+      during_camp_lockout_days: 2,
+      during_camp_refund_percent: 30
     },
     eligible_centers: [] as string[]
   });
@@ -1399,7 +1402,10 @@ export default function AdminCampsPage() {
         ] as CampRefundTier[],
         refund_meals: true,
         refund_accommodation: true,
-        refund_instructions: 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.'
+        refund_instructions: 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.',
+        enable_during_camp_rule: false,
+        during_camp_lockout_days: 2,
+        during_camp_refund_percent: 30
       },
       eligible_centers: []
     });
@@ -1508,7 +1514,10 @@ export default function AdminCampsPage() {
           ],
         refund_meals: camp.refund_config?.refund_meals ?? true,
         refund_accommodation: camp.refund_config?.refund_accommodation ?? true,
-        refund_instructions: camp.refund_config?.refund_instructions || 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.'
+        refund_instructions: camp.refund_config?.refund_instructions || 'Refunds are transferred manually to your submitted UPI or Bank Account during or after the camp. Payment processing fees are non-refundable.',
+        enable_during_camp_rule: camp.refund_config?.enable_during_camp_rule ?? false,
+        during_camp_lockout_days: camp.refund_config?.during_camp_lockout_days ?? 2,
+        during_camp_refund_percent: camp.refund_config?.during_camp_refund_percent ?? 30
       },
       eligible_centers: Array.isArray(camp.eligible_centers) ? camp.eligible_centers : []
     });
@@ -8178,6 +8187,92 @@ export default function AdminCampsPage() {
                         </div>
                       ))}
                     </div>
+                  </div>
+
+                  {/* During-Camp Cancellation Rules */}
+                  <div className="p-5 rounded-2xl border border-slate-200/90 bg-white space-y-4 shadow-2xs">
+                    <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-100">
+                      <div>
+                        <h4 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                          <Calendar className="w-4 h-4 text-amber-600" />
+                          During-Camp Cancellation Rule (Per Sub-Camp Dates)
+                        </h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                          When a devotee cancels after their sub-camp has started (using the Sub-Camp Schedule dates in Tab 2, or main camp dates), base/extra fees are 0% refunded, the immediate lockout days (for advance meal &amp; room bookings) get 0%, and only remaining booked days are refunded at the percentage below.
+                        </p>
+                      </div>
+
+                      <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={formData.refund_config?.enable_during_camp_rule ?? false}
+                          onChange={(e) => setFormData({
+                            ...formData,
+                            refund_config: {
+                              ...formData.refund_config,
+                              enable_during_camp_rule: e.target.checked,
+                              during_camp_lockout_days: formData.refund_config?.during_camp_lockout_days ?? 2,
+                              during_camp_refund_percent: formData.refund_config?.during_camp_refund_percent ?? 30
+                            }
+                          })}
+                          className="sr-only peer"
+                        />
+                        <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+                      </label>
+                    </div>
+
+                    {formData.refund_config?.enable_during_camp_rule && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                            0% Refund Lockout Days (From Cancellation Day)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={30}
+                            value={formData.refund_config?.during_camp_lockout_days ?? 2}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              refund_config: {
+                                ...formData.refund_config,
+                                during_camp_lockout_days: Math.max(0, Number(e.target.value) || 0)
+                              }
+                            })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:border-amber-500 outline-none"
+                          />
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Default <strong>2</strong> = Cancellation day + Next day get 0% refund (e.g. cancel on 20th → 20th &amp; 21st are 0%).
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                            Remaining Booked Days Refund (%)
+                          </label>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={formData.refund_config?.during_camp_refund_percent ?? 30}
+                              onChange={(e) => setFormData({
+                                ...formData,
+                                refund_config: {
+                                  ...formData.refund_config,
+                                  during_camp_refund_percent: Math.min(100, Math.max(0, Number(e.target.value) || 0))
+                                }
+                              })}
+                              className="w-full px-3 py-2 pr-7 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:border-amber-500 outline-none"
+                            />
+                            <span className="absolute right-2.5 top-2 text-xs font-bold text-slate-400">%</span>
+                          </div>
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Applied to unconsumed meal &amp; stay charges from day +{formData.refund_config?.during_camp_lockout_days ?? 2} until sub-camp end date. Base/extra fees are 0%.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Meal & Accommodation Refund Rules */}
