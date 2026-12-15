@@ -217,6 +217,8 @@ export default function CampRegistrationsAdminPage() {
   const [transferModalReg, setTransferModalReg] = useState<CampRegistration | null>(null);
   const [extendingRegId, setExtendingRegId] = useState<string | null>(null);
   const [extensionConfirmReg, setExtensionConfirmReg] = useState<CampRegistration | null>(null);
+  const [selectedModifyRegIds, setSelectedModifyRegIds] = useState<string[]>([]);
+  const [bulkModifyingDates, setBulkModifyingDates] = useState(false);
 
   const handleToggleDateExtension = (reg: CampRegistration) => {
     setExtensionConfirmReg(reg);
@@ -231,11 +233,11 @@ export default function CampRegistrationsAdminPage() {
       const res = await fetch('/api/camps/allow-extension', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ registrationId: reg.id, allow: nextAllow }),
+        body: JSON.stringify({ registrationId: reg.id, allow: nextAllow, mode: 'modify' }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to update extension permission');
+        throw new Error(data.error || 'Failed to update date modification permission');
       }
       setRegistrations((prev) =>
         prev.map((r) => (r.id === reg.id ? { ...r, ...data.registration } : r))
@@ -243,18 +245,53 @@ export default function CampRegistrationsAdminPage() {
       if (nextAllow) {
         toast.success(
           data.emailSent
-            ? `Date extension enabled for ${reg.participant_name} & email sent!`
-            : `Date extension enabled for ${reg.participant_name}!`,
+            ? `Date modification enabled for ${reg.participant_name} & email sent!`
+            : `Date modification enabled for ${reg.participant_name}!`,
           { duration: 4000 }
         );
       } else {
-        toast.success(`Date extension revoked for ${reg.participant_name}.`);
+        toast.success(`Date modification revoked for ${reg.participant_name}.`);
       }
       setExtensionConfirmReg(null);
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to update date extension');
+      toast.error(err?.message || 'Failed to update date modification');
     } finally {
       setExtendingRegId(null);
+    }
+  };
+
+  const handleBulkDateModification = async (targetIds: string[], allow: boolean, label?: string) => {
+    if (!targetIds || targetIds.length === 0) return;
+    setBulkModifyingDates(true);
+    try {
+      const res = await fetch('/api/camps/allow-extension', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registrationIds: targetIds, allow, mode: 'modify' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update batch date modification permission');
+      }
+      const updatedMap = new Map<string, any>(
+        (data.registrations || []).map((r: any) => [r.id, r])
+      );
+      setRegistrations((prev) =>
+        prev.map((r) => (r.id && updatedMap.has(r.id) ? { ...r, ...updatedMap.get(r.id) } : r))
+      );
+      setSelectedModifyRegIds([]);
+      if (allow) {
+        toast.success(
+          `Date modification enabled for ${data.count} pass${data.count !== 1 ? 'es' : ''}${label ? ` (${label})` : ''}${data.emailSent ? ' & notification sent!' : '!'}`,
+          { duration: 5000 }
+        );
+      } else {
+        toast.success(`Date modification revoked for ${data.count} pass${data.count !== 1 ? 'es' : ''}.`);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update batch date modification');
+    } finally {
+      setBulkModifyingDates(false);
     }
   };
 
@@ -632,9 +669,29 @@ export default function CampRegistrationsAdminPage() {
     setCurrentPage(1);
   };
 
+  // Precompute PARTIAL_DAYS date-reduction refund sums per registration ID so gross/paid totals remain accurate
+  const partialRefundByRegId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of refundRequests) {
+      if (r.cancellation_type !== 'PARTIAL_DAYS') continue;
+      if (Array.isArray(r.cancelled_registrations) && r.cancelled_registrations.length > 0) {
+        for (const cr of r.cancelled_registrations as any[]) {
+          if (cr?.reg_id) {
+            map.set(cr.reg_id, (map.get(cr.reg_id) || 0) + Number(cr.refund_amount || 0));
+          }
+        }
+      } else if (r.registration_id) {
+        map.set(r.registration_id, (map.get(r.registration_id) || 0) + Number(r.refund_amount || 0));
+      }
+    }
+    return map;
+  }, [refundRequests]);
+
   // Financial calculation helper for any attendee registration
   const getRegFinancials = (r: CampRegistration) => {
-    const grossCost = Number(r.total_cost || 0);
+    const currentTotal = Number(r.total_cost || 0);
+    const partialRefundAmt = r.id ? (partialRefundByRegId.get(r.id) || 0) : 0;
+    const grossCost = currentTotal + partialRefundAmt;
     const isFreeMethod = r.payment_method === 'COUPON' || r.payment_method === 'ROLE_WAIVER' || r.payment_method === 'FREE';
     const isProcessing = r.payment_status === 'processing';
     const isRejected = r.payment_status === 'rejected';
@@ -652,9 +709,9 @@ export default function CampRegistrationsAdminPage() {
       ? 0
       : Math.max(0, grossCost - discount - upgradePending);
 
-    // Net received currently retained from active (non-cancelled) attendees
-    const netReceived = r.is_cancelled ? 0 : paidAmount;
-    const pendingAmount = (isProcessing ? Math.max(0, grossCost - discount) : 0) + (r.is_cancelled ? 0 : upgradePending);
+    // Net received currently retained from active (non-cancelled) attendees (reflects revised post-reduction price)
+    const netReceived = r.is_cancelled ? 0 : Math.max(0, currentTotal - discount - upgradePending);
+    const pendingAmount = (isProcessing ? Math.max(0, currentTotal - discount) : 0) + (r.is_cancelled ? 0 : upgradePending);
 
     return { grossCost, discount, paidAmount, netReceived, isFreeMethod, isProcessing, isRejected, pendingAmount };
   };
@@ -937,10 +994,11 @@ export default function CampRegistrationsAdminPage() {
     return true;
   });
 
-  // Helper to get refund details (status & amount) for a specific registration
+  // Helper to get cancellation refund details (status & amount) for a specific registration (excludes PARTIAL_DAYS)
   const getRegRefundInfo = (regId?: string) => {
     if (!regId) return { amount: 0, status: null as 'pending' | 'refunded' | 'rejected' | null };
     const match = refundRequests.find(r => {
+      if (r.cancellation_type === 'PARTIAL_DAYS') return false;
       if (r.registration_id === regId) return true;
       if (Array.isArray(r.cancelled_registrations)) {
         return r.cancelled_registrations.some((cr: any) => cr.reg_id === regId);
@@ -957,10 +1015,38 @@ export default function CampRegistrationsAdminPage() {
     return { amount: amt, status: match.status };
   };
 
-  // Helper to get officially completed refunded amount for a specific registration
+  // Helper to get PARTIAL_DAYS date-reduction refund details for an active registration
+  const getRegPartialRefundInfo = (regId?: string) => {
+    if (!regId) return { amount: 0, status: null as 'pending' | 'refunded' | 'rejected' | null };
+    const matches = refundRequests.filter(r => {
+      if (r.cancellation_type !== 'PARTIAL_DAYS') return false;
+      if (r.registration_id === regId) return true;
+      if (Array.isArray(r.cancelled_registrations)) {
+        return r.cancelled_registrations.some((cr: any) => cr.reg_id === regId);
+      }
+      return false;
+    });
+    if (matches.length === 0) return { amount: 0, status: null };
+
+    let totalPartial = 0;
+    for (const m of matches) {
+      if (Array.isArray(m.cancelled_registrations)) {
+        const item = m.cancelled_registrations.find((cr: any) => cr.reg_id === regId);
+        if (item && item.refund_amount != null) {
+          totalPartial += Number(item.refund_amount);
+          continue;
+        }
+      }
+      totalPartial += Number(m.refund_amount || 0);
+    }
+    return { amount: totalPartial, status: matches[0].status };
+  };
+
+  // Helper to get officially completed refunded amount for a specific registration (includes PARTIAL_DAYS payouts)
   const getRegRefund = (regId?: string) => {
     const info = getRegRefundInfo(regId);
-    return info.status === 'refunded' ? info.amount : 0;
+    const partial = getRegPartialRefundInfo(regId);
+    return (info.status === 'refunded' ? info.amount : 0) + (partial.status === 'refunded' ? partial.amount : 0);
   };
 
   // Metrics: Approved and active bookings (excludes rejected registrations)
@@ -2442,6 +2528,43 @@ export default function CampRegistrationsAdminPage() {
               </div>
             </div>
 
+            {/* Bulk Date Modification Bar (Super Admin Only) */}
+            {userAccess.isSuperAdmin && selectedModifyRegIds.length > 0 && (
+              <div className="p-2.5 sm:p-3 rounded-xl bg-teal-50 border border-teal-300 flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
+                <div className="flex items-center gap-2 text-teal-950 font-bold">
+                  <Calendar className="w-4 h-4 text-teal-700" />
+                  <span>{selectedModifyRegIds.length} pass{selectedModifyRegIds.length !== 1 ? 'es' : ''} selected for Date Modification</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={bulkModifyingDates}
+                    onClick={() => handleBulkDateModification(selectedModifyRegIds, true)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+                  >
+                    {bulkModifyingDates ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
+                    <span>Allow Modify Dates ({selectedModifyRegIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkModifyingDates}
+                    onClick={() => handleBulkDateModification(selectedModifyRegIds, false)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    Revoke
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkModifyingDates}
+                    onClick={() => setSelectedModifyRegIds([])}
+                    className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 font-bold text-xs cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Table View: Clean, Uniform Row Heights */}
             {loading ? (
               <div className="flex flex-col items-center justify-center py-16 bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-xs">
@@ -2464,6 +2587,30 @@ export default function CampRegistrationsAdminPage() {
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                       <tr>
+                        {userAccess.isSuperAdmin && (() => {
+                          const selectablePageIds = paginatedRegistrations
+                            .filter(r => r.id && !r.is_cancelled && ['completed', 'paid', 'free', 'role_waiver'].includes(String(r.payment_status || '').toLowerCase()))
+                            .map(r => r.id as string);
+                          const allPageSelected = selectablePageIds.length > 0 && selectablePageIds.every(id => selectedModifyRegIds.includes(id));
+                          return (
+                            <th className="py-2 pl-2.5 pr-1 sm:py-2.5 w-7 text-center">
+                              <input
+                                type="checkbox"
+                                checked={allPageSelected}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedModifyRegIds(prev => Array.from(new Set([...prev, ...selectablePageIds])));
+                                  } else {
+                                    const pageSet = new Set(selectablePageIds);
+                                    setSelectedModifyRegIds(prev => prev.filter(id => !pageSet.has(id)));
+                                  }
+                                }}
+                                title="Select all confirmed passes on this page for batch date modification"
+                                className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                              />
+                            </th>
+                          );
+                        })()}
                         <th className="py-2 px-2.5 sm:py-2.5 sm:px-3 text-[10px] sm:text-[11px] uppercase tracking-wider">Participant</th>
                         <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Contact</th>
                         <th className="py-2 px-2 sm:py-2.5 sm:px-2.5 text-[10px] sm:text-[11px] uppercase tracking-wider">Temple &amp; VOICE</th>
@@ -2481,6 +2628,13 @@ export default function CampRegistrationsAdminPage() {
                         const isItt = reg.payment_method === 'INTER_TEMPLE_TRANSFER' || reg.payment_method === 'ITT';
                         const couponLabel = reg.coupon_code || (reg.deduction_source && reg.deduction_source.includes('Coupon:') ? reg.deduction_source.replace('Coupon:', '').trim() : '');
                         const regRefundInfo = getRegRefundInfo(reg.id);
+                        const regPartialRefundInfo = getRegPartialRefundInfo(reg.id);
+                        const isModifySelectable = Boolean(
+                          userAccess.isSuperAdmin &&
+                          reg.id &&
+                          !reg.is_cancelled &&
+                          ['completed', 'paid', 'free', 'role_waiver'].includes(String(reg.payment_status || '').toLowerCase())
+                        );
                         const isRefunded = reg.is_cancelled && regRefundInfo.status === 'refunded';
                         const isRefundPending = reg.is_cancelled && regRefundInfo.status === 'pending';
                         const isCancelledNoRefund = reg.is_cancelled && (!regRefundInfo.status || regRefundInfo.status === 'rejected');
@@ -2509,6 +2663,23 @@ export default function CampRegistrationsAdminPage() {
 
                         return (
                           <tr key={reg.id} className={`${rowHighlightClass} transition-colors`}>
+                            {userAccess.isSuperAdmin && (
+                              <td className="py-2 pl-2.5 pr-1 sm:py-2.5 w-7 text-center align-middle">
+                                {isModifySelectable && reg.id ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedModifyRegIds.includes(reg.id)}
+                                    onChange={(e) => {
+                                      const id = reg.id as string;
+                                      setSelectedModifyRegIds(prev =>
+                                        e.target.checked ? [...prev, id] : prev.filter(x => x !== id)
+                                      );
+                                    }}
+                                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                                  />
+                                ) : null}
+                              </td>
+                            )}
                             {/* Participant */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
                               <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
@@ -2554,7 +2725,7 @@ export default function CampRegistrationsAdminPage() {
                                       <ArrowRightLeft className="w-2.5 h-2.5 text-indigo-700" />
                                       <span>Transfer</span>
                                     </button>
-                                    {!reg.is_cancelled && ['completed', 'paid'].includes(String(reg.payment_status || '').toLowerCase()) && (
+                                    {!reg.is_cancelled && ['completed', 'paid', 'free', 'role_waiver'].includes(String(reg.payment_status || '').toLowerCase()) && (
                                       <button
                                         type="button"
                                         disabled={extendingRegId === reg.id}
@@ -2566,8 +2737,8 @@ export default function CampRegistrationsAdminPage() {
                                         }`}
                                         title={
                                           (reg as any).extension_allowed
-                                            ? 'Date Extension Enabled for this user (click to revoke)'
-                                            : 'Super Admin: Allow this devotee to extend their camp dates & notify by email'
+                                            ? 'Date Modification Enabled for this user (click to revoke)'
+                                            : 'Super Admin: Allow this devotee to extend or reduce their camp dates & notify by email'
                                         }
                                       >
                                         {extendingRegId === reg.id ? (
@@ -2575,7 +2746,7 @@ export default function CampRegistrationsAdminPage() {
                                         ) : (
                                           <Calendar className="w-2.5 h-2.5 text-teal-700" />
                                         )}
-                                        <span>{(reg as any).extension_allowed ? 'Extend Allowed ✓' : 'Extend Date'}</span>
+                                        <span>{(reg as any).extension_allowed ? 'Modify Allowed ✓' : 'Modify Date'}</span>
                                       </button>
                                     )}
                                   </>
@@ -2898,15 +3069,28 @@ export default function CampRegistrationsAdminPage() {
                                   {(() => {
                                     const rawHist = (reg as any).extension_history;
                                     const hist = Array.isArray(rawHist) ? rawHist : (typeof rawHist === 'string' ? (() => { try { return JSON.parse(rawHist); } catch { return []; } })() : []);
-                                    const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_amount || 0), 0);
-                                    return extAmt > 0 ? (
-                                      <span
-                                        className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 mt-0.5 whitespace-nowrap"
-                                        title={`Includes ₹${extAmt.toLocaleString('en-IN')} from ${hist.length} camp date extension(s)`}
-                                      >
-                                        Extended (+₹{extAmt.toLocaleString('en-IN')})
-                                      </span>
-                                    ) : null;
+                                    const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_paid ?? h?.extra_base_amount ?? 0), 0);
+                                    const redAmt = hist.reduce((s: number, h: any) => s + Number(h?.refund_amount || 0), 0);
+                                    return (
+                                      <>
+                                        {extAmt > 0 && (
+                                          <span
+                                            className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 mt-0.5 whitespace-nowrap"
+                                            title={`Includes ₹${extAmt.toLocaleString('en-IN')} from camp date extension(s)`}
+                                          >
+                                            Extended (+₹{extAmt.toLocaleString('en-IN')})
+                                          </span>
+                                        )}
+                                        {(redAmt > 0 || regPartialRefundInfo.amount > 0) && (
+                                          <span
+                                            className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 mt-0.5 whitespace-nowrap"
+                                            title={`Dates reduced • Partial refund ₹${(regPartialRefundInfo.amount || redAmt).toLocaleString('en-IN')} (${regPartialRefundInfo.status || 'pending'})`}
+                                          >
+                                            Reduced (−₹{(regPartialRefundInfo.amount || redAmt).toLocaleString('en-IN')})
+                                          </span>
+                                        )}
+                                      </>
+                                    );
                                   })()}
                                   {reg.payment_method === 'RAZORPAY' && netReceived > 0 && (() => {
                                     const surchargePct = Number(
@@ -3302,11 +3486,15 @@ export default function CampRegistrationsAdminPage() {
                             {/* Cancellation Details */}
                             <td className="py-2 px-2.5">
                               <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                                <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 text-[10px] font-bold whitespace-nowrap">
+                                <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold whitespace-nowrap ${
+                                  req.cancellation_type === 'PARTIAL_DAYS'
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-slate-100 text-slate-800 border-slate-200'
+                                }`}>
                                   {req.cancellation_type === 'PARTIAL_ATTENDEES'
                                     ? `${attendeeCount} Batch Devotee(s)`
                                     : req.cancellation_type === 'PARTIAL_DAYS'
-                                      ? 'Modified Days / Itinerary'
+                                      ? `Date Reduction (${attendeeCount} Pass${attendeeCount !== 1 ? 'es' : ''})`
                                       : 'Full Cancellation'}
                                 </span>
                                 {(req.breakdown?.tier_label || req.breakdown?.base_refund_percent !== undefined) && (
@@ -3344,7 +3532,7 @@ export default function CampRegistrationsAdminPage() {
                                     )}
                                   </span>
                                 )}
-                                {attendeeCount > 0 && (
+                                {attendeeCount > 0 && req.cancellation_type !== 'PARTIAL_DAYS' && (
                                   <button
                                     type="button"
                                     onClick={() => setManageRefundPassesModal(req)}
@@ -3354,12 +3542,25 @@ export default function CampRegistrationsAdminPage() {
                                     <span>{attendeeCount > 1 ? `Manage / Restore (${attendeeCount})` : 'Restore Pass'}</span>
                                   </button>
                                 )}
+                                {req.cancellation_type === 'PARTIAL_DAYS' && (
+                                  <span className="inline-flex items-center gap-1 font-bold text-emerald-700 text-[9.5px]">
+                                    <CheckCircle2 className="w-2.5 h-2.5" />
+                                    <span>Pass Active (Dates Revised)</span>
+                                  </span>
+                                )}
                               </div>
                             </td>
 
                             {/* Reason */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-3">
-                              <div className="text-[11px] text-slate-700 italic max-w-[180px] truncate" title={req.reason || 'No reason provided'}>
+                              <div
+                                className={`text-[11px] text-slate-700 ${
+                                  req.cancellation_type === 'PARTIAL_DAYS'
+                                    ? 'max-w-[260px] line-clamp-3 font-medium'
+                                    : 'italic max-w-[180px] truncate'
+                                }`}
+                                title={req.reason || 'No reason provided'}
+                              >
                                 {req.reason || '—'}
                               </div>
                               {isRejected && (
@@ -5176,7 +5377,22 @@ export default function CampRegistrationsAdminPage() {
               </div>
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {userAccess.isSuperAdmin && inspectingBatch.status === 'completed' && Array.isArray(inspectingBatch.attendees) && inspectingBatch.attendees.some((a: any) => !a.isCancelled) ? (
+                <button
+                  type="button"
+                  disabled={bulkModifyingDates}
+                  onClick={async () => {
+                    const activeIds = inspectingBatch.attendees.filter((a: any) => !a.isCancelled && a.id).map((a: any) => a.id);
+                    await handleBulkDateModification(activeIds, true, inspectingBatch.centerName);
+                    setInspectingBatch(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {bulkModifyingDates ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Calendar className="w-3.5 h-3.5" />}
+                  <span>Allow Date Modify for Batch</span>
+                </button>
+              ) : <div />}
               <button
                 type="button"
                 onClick={() => setInspectingBatch(null)}
@@ -7129,7 +7345,7 @@ export default function CampRegistrationsAdminPage() {
                   <Calendar className="w-5 h-5 text-white/90" />
                   <div>
                     <h3 className="font-black text-base leading-tight">
-                      {isRevoking ? 'Revoke Date Extension' : 'Allow Camp Date Extension'}
+                      {isRevoking ? 'Revoke Date Modification' : 'Allow Camp Date Modification'}
                     </h3>
                     <p className="text-[11px] text-white/85 font-medium">
                       {camp?.title || 'Super Admin Control'}
@@ -7168,20 +7384,20 @@ export default function CampRegistrationsAdminPage() {
 
                 {isRevoking ? (
                   <p className="text-slate-600 leading-relaxed">
-                    Are you sure you want to revoke date extension permission for{' '}
+                    Are you sure you want to revoke date modification permission for{' '}
                     <strong className="text-slate-900">{extensionConfirmReg.participant_name}</strong>?
-                    The <strong>Extend Dates</strong> button will be hidden from their <strong>My Passes</strong> page.
+                    The <strong>Modify Dates</strong> button will be hidden from their <strong>My Passes</strong> page.
                   </p>
                 ) : (
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 space-y-1.5 leading-relaxed">
                     <p>
-                      Enabling this will show the <strong>Extend Dates</strong> button exclusively on{' '}
+                      Enabling this will show the <strong>Modify Dates</strong> button on{' '}
                       <strong>{extensionConfirmReg.participant_name}&apos;s</strong> pass in <strong>My Passes</strong>.
                     </p>
                     <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-emerald-800">
                       <li>An email notification will be sent to <strong>{extensionConfirmReg.email || 'the user'}</strong>.</li>
-                      <li>Only meal dates/types can be updated; camp &amp; details stay locked.</li>
-                      <li>Late fee is automatically waived; extra charges are paid via Razorpay.</li>
+                      <li><strong>Extend Dates:</strong> Late fee is waived; extra charges are paid via Razorpay.</li>
+                      <li><strong>Reduce Dates:</strong> Price difference is auto-submitted to Refunds Desk with reason; pass updates immediately and remains active.</li>
                     </ul>
                   </div>
                 )}

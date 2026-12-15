@@ -591,11 +591,15 @@ export interface CampRefundRequest {
     camp_track: string;
     original_total: number;
     actual_paid?: number;
+    new_total?: number;
     base_cost: number;
     meal_cost: number;
     acc_cost: number;
     late_fee?: number;
     refund_amount: number;
+    previous_dates?: string;
+    new_dates?: string;
+    notes?: string;
     voice_name?: string | null;
     parent_temple?: string | null;
   }[];
@@ -609,6 +613,10 @@ export interface CampRefundRequest {
     base_refund_percent?: number;
     non_refundable_fee?: number;
     tier_label?: string;
+    modification_type?: string;
+    old_total_cost?: number;
+    new_total_cost?: number;
+    refund_difference?: number;
     cancelled_by_user_id?: string | null;
     cancelled_by_name?: string | null;
     cancelled_by_email?: string | null;

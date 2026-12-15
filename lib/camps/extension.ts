@@ -1,6 +1,6 @@
 import { query } from '@/lib/db';
-export { computeCampExtensionCost } from '@/lib/camps/extension-cost';
-export type { ExtensionCostBreakdown } from '@/lib/camps/extension-cost';
+export { computeCampExtensionCost, computeCampDateChangeCost } from '@/lib/camps/extension-cost';
+export type { ExtensionCostBreakdown, DateChangeCostBreakdown } from '@/lib/camps/extension-cost';
 
 export async function ensureCampExtensionSchema() {
   try {
@@ -9,6 +9,7 @@ export async function ensureCampExtensionSchema() {
         ADD COLUMN IF NOT EXISTS extension_allowed BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS extension_allowed_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS extension_allowed_by TEXT,
+        ADD COLUMN IF NOT EXISTS date_modification_mode TEXT DEFAULT 'modify',
         ADD COLUMN IF NOT EXISTS extension_history JSONB DEFAULT '[]'::jsonb
     `);
     await query(`
@@ -22,8 +23,21 @@ export async function ensureCampExtensionSchema() {
   }
 }
 
+function parseExtensionHistory(raw: any): any[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 /**
- * Atomically applies a verified Razorpay extension payment to the existing camp_registrations row.
+ * Atomically applies a verified Razorpay extension payment to one or more camp_registrations rows.
  * Safe to call multiple times (idempotent on order_id).
  */
 export async function applyCampExtensionToRegistration(params: {
@@ -33,6 +47,7 @@ export async function applyCampExtensionToRegistration(params: {
   success: boolean;
   alreadyApplied?: boolean;
   registration?: any;
+  registrations?: any[];
   error?: string;
 }> {
   const { orderId, paymentId } = params;
@@ -51,101 +66,127 @@ export async function applyCampExtensionToRegistration(params: {
     return { success: false, error: 'Order is not a camp date extension order' };
   }
 
-  if (order.booking_status === 'confirmed') {
-    const existingReg = await query(
-      `SELECT * FROM camp_registrations WHERE id = $1 LIMIT 1`,
-      [order.extension_registration_id]
-    );
-    return {
-      success: true,
-      alreadyApplied: true,
-      registration: existingReg.rows[0] || null,
-    };
-  }
-
   const meta =
     typeof order.extension_metadata === 'string'
       ? JSON.parse(order.extension_metadata)
       : order.extension_metadata || {};
 
-  const regRes = await query(
-    `SELECT * FROM camp_registrations WHERE id = $1 LIMIT 1`,
-    [order.extension_registration_id]
-  );
-  if (regRes.rows.length === 0) {
-    return { success: false, error: 'Target camp registration not found' };
+  const targetItems: any[] =
+    Array.isArray(meta.items) && meta.items.length > 0
+      ? meta.items
+      : [
+          {
+            registrationId: order.extension_registration_id,
+            firstMealDate: meta.firstMealDate,
+            firstMealType: meta.firstMealType,
+            lastMealDate: meta.lastMealDate,
+            lastMealType: meta.lastMealType,
+            newMealCost: meta.newMealCost,
+            newAccCost: meta.newAccCost,
+            newAcCost: meta.newAcCost,
+            newEntryCost: meta.newEntryCost,
+            newTotalCost: meta.newTotalCost,
+            extraBaseAmount: meta.extraBaseAmount,
+            surchargeAmount: meta.surchargeAmount,
+            totalPayable: meta.totalPayable,
+          },
+        ];
+
+  if (order.booking_status === 'confirmed') {
+    const ids = targetItems.map((it) => it.registrationId).filter(Boolean);
+    const existingReg = await query(
+      `SELECT * FROM camp_registrations WHERE id = ANY($1::uuid[])`,
+      [ids.length > 0 ? ids : [order.extension_registration_id]]
+    );
+    return {
+      success: true,
+      alreadyApplied: true,
+      registration: existingReg.rows[0] || null,
+      registrations: existingReg.rows,
+    };
   }
-  const reg = regRes.rows[0];
 
-  const historyEntry = {
-    extended_at: new Date().toISOString(),
-    order_id: orderId,
-    payment_id: paymentId,
-    previous: {
-      first_meal_date: reg.first_meal_date,
-      first_meal_type: reg.first_meal_type,
-      last_meal_date: reg.last_meal_date,
-      last_meal_type: reg.last_meal_type,
-      meal_cost: Number(reg.meal_cost || 0),
-      acc_cost: Number(reg.acc_cost || 0),
-      ac_cost: Number(reg.ac_cost || 0),
-      entry_cost: Number(reg.entry_cost || 0),
-      total_cost: Number(reg.total_cost || 0),
-    },
-    updated: {
-      first_meal_date: meta.firstMealDate,
-      first_meal_type: meta.firstMealType,
-      last_meal_date: meta.lastMealDate,
-      last_meal_type: meta.lastMealType,
-      meal_cost: Number(meta.newMealCost ?? reg.meal_cost ?? 0),
-      acc_cost: Number(meta.newAccCost ?? reg.acc_cost ?? 0),
-      ac_cost: Number(meta.newAcCost ?? reg.ac_cost ?? 0),
-      entry_cost: Number(meta.newEntryCost ?? reg.entry_cost ?? 0),
-      total_cost: Number(meta.newTotalCost ?? reg.total_cost ?? 0),
-    },
-    extra_base_paid: Number(meta.extraBaseAmount || 0),
-    surcharge_paid: Number(meta.surchargeAmount || 0),
-    total_paid_now: Number(meta.totalPayable || order.amount || 0),
-  };
+  const updatedRows: any[] = [];
+  for (const item of targetItems) {
+    const targetRegId = item.registrationId || order.extension_registration_id;
+    const regRes = await query(
+      `SELECT * FROM camp_registrations WHERE id = $1 LIMIT 1`,
+      [targetRegId]
+    );
+    if (regRes.rows.length === 0) {
+      return { success: false, error: `Target camp registration ${targetRegId} not found` };
+    }
+    const reg = regRes.rows[0];
 
-  const existingHistory = Array.isArray(reg.extension_history)
-    ? reg.extension_history
-    : typeof reg.extension_history === 'string'
-      ? JSON.parse(reg.extension_history || '[]')
-      : [];
+    const historyEntry = {
+      change_type: 'extension',
+      extended_at: new Date().toISOString(),
+      order_id: orderId,
+      payment_id: paymentId,
+      previous: {
+        first_meal_date: reg.first_meal_date,
+        first_meal_type: reg.first_meal_type,
+        last_meal_date: reg.last_meal_date,
+        last_meal_type: reg.last_meal_type,
+        meal_cost: Number(reg.meal_cost || 0),
+        acc_cost: Number(reg.acc_cost || 0),
+        ac_cost: Number(reg.ac_cost || 0),
+        entry_cost: Number(reg.entry_cost || 0),
+        total_cost: Number(reg.total_cost || 0),
+      },
+      updated: {
+        first_meal_date: item.firstMealDate,
+        first_meal_type: item.firstMealType,
+        last_meal_date: item.lastMealDate,
+        last_meal_type: item.lastMealType,
+        meal_cost: Number(item.newMealCost ?? reg.meal_cost ?? 0),
+        acc_cost: Number(item.newAccCost ?? reg.acc_cost ?? 0),
+        ac_cost: Number(item.newAcCost ?? reg.ac_cost ?? 0),
+        entry_cost: Number(item.newEntryCost ?? reg.entry_cost ?? 0),
+        total_cost: Number(item.newTotalCost ?? reg.total_cost ?? 0),
+      },
+      extra_base_paid: Number(item.extraBaseAmount || 0),
+      extra_base_amount: Number(item.extraBaseAmount || 0),
+      surcharge_paid: Number(item.surchargeAmount || 0),
+      total_paid_now: Number(item.totalPayable || order.amount || 0),
+    };
 
-  const updatedHistory = [...existingHistory, historyEntry];
+    const updatedHistory = [...parseExtensionHistory(reg.extension_history), historyEntry];
 
-  const updateRegRes = await query(
-    `UPDATE camp_registrations
-     SET first_meal_date = $1,
-         first_meal_type = $2,
-         last_meal_date = $3,
-         last_meal_type = $4,
-         meal_cost = $5,
-         acc_cost = $6,
-         ac_cost = $7,
-         entry_cost = $8,
-         total_cost = $9,
-         extension_allowed = FALSE,
-         extension_history = $10::jsonb,
-         updated_at = NOW()
-     WHERE id = $11
-     RETURNING *`,
-    [
-      meta.firstMealDate,
-      meta.firstMealType,
-      meta.lastMealDate,
-      meta.lastMealType,
-      Number(meta.newMealCost ?? reg.meal_cost ?? 0),
-      Number(meta.newAccCost ?? reg.acc_cost ?? 0),
-      Number(meta.newAcCost ?? reg.ac_cost ?? 0),
-      Number(meta.newEntryCost ?? reg.entry_cost ?? 0),
-      Number(meta.newTotalCost ?? reg.total_cost ?? 0),
-      JSON.stringify(updatedHistory),
-      reg.id,
-    ]
-  );
+    const updateRegRes = await query(
+      `UPDATE camp_registrations
+       SET first_meal_date = $1,
+           first_meal_type = $2,
+           last_meal_date = $3,
+           last_meal_type = $4,
+           meal_cost = $5,
+           acc_cost = $6,
+           ac_cost = $7,
+           entry_cost = $8,
+           total_cost = $9,
+           extension_allowed = FALSE,
+           extension_history = $10::jsonb,
+           updated_at = NOW()
+       WHERE id = $11
+       RETURNING *`,
+      [
+        item.firstMealDate,
+        item.firstMealType,
+        item.lastMealDate,
+        item.lastMealType,
+        Number(item.newMealCost ?? reg.meal_cost ?? 0),
+        Number(item.newAccCost ?? reg.acc_cost ?? 0),
+        Number(item.newAcCost ?? reg.ac_cost ?? 0),
+        Number(item.newEntryCost ?? reg.entry_cost ?? 0),
+        Number(item.newTotalCost ?? reg.total_cost ?? 0),
+        JSON.stringify(updatedHistory),
+        reg.id,
+      ]
+    );
+    if (updateRegRes.rows[0]) {
+      updatedRows.push(updateRegRes.rows[0]);
+    }
+  }
 
   await query(
     `UPDATE camp_payment_orders
@@ -159,6 +200,7 @@ export async function applyCampExtensionToRegistration(params: {
 
   return {
     success: true,
-    registration: updateRegRes.rows[0],
+    registration: updatedRows[0],
+    registrations: updatedRows,
   };
 }

@@ -13,13 +13,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const uRes = await query('SELECT id, name, email, phone FROM users WHERE id = $1 LIMIT 1', [authUser.id]);
+    const uRes = await query('SELECT id, name, email, phone, role FROM users WHERE id = $1 LIMIT 1', [authUser.id]);
     if (uRes.rows.length === 0) {
       return NextResponse.json({ success: false, error: 'User profile not found' }, { status: 401 });
     }
     const dbUser = uRes.rows[0];
     const userEmail = (dbUser.email || authUser.email || '').trim().toLowerCase();
     const userPhone = String(dbUser.phone || '').replace(/\D/g, '').slice(-10);
+    const rawRole = dbUser.role;
+    const isSuperAdmin = Array.isArray(rawRole)
+      ? rawRole.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin')
+      : Number(rawRole) === 8 || String(rawRole).toLowerCase() === 'super_admin';
 
     const body = await req.json();
     const {
@@ -28,84 +32,184 @@ export async function POST(req: NextRequest) {
       firstMealType,
       lastMealDate,
       lastMealType,
+      items,
     } = body || {};
 
-    if (!registrationId || !firstMealDate || !firstMealType || !lastMealDate || !lastMealType) {
+    const requestedItems: Array<{
+      registrationId: string;
+      firstMealDate: string;
+      firstMealType: string;
+      lastMealDate: string;
+      lastMealType: string;
+    }> = Array.isArray(items) && items.length > 0
+      ? items.map((it: any) => ({
+          registrationId: String(it.registrationId || ''),
+          firstMealDate: String(it.firstMealDate || ''),
+          firstMealType: String(it.firstMealType || ''),
+          lastMealDate: String(it.lastMealDate || ''),
+          lastMealType: String(it.lastMealType || ''),
+        }))
+      : registrationId
+        ? [
+            {
+              registrationId: String(registrationId),
+              firstMealDate: String(firstMealDate || ''),
+              firstMealType: String(firstMealType || ''),
+              lastMealDate: String(lastMealDate || ''),
+              lastMealType: String(lastMealType || ''),
+            },
+          ]
+        : [];
+
+    const VALID_MEAL_TYPES = new Set(['Breakfast', 'Lunch', 'Dinner']);
+    if (
+      requestedItems.length === 0 ||
+      requestedItems.some(
+        (it) =>
+          !it.registrationId ||
+          !it.firstMealDate ||
+          !it.firstMealType ||
+          !it.lastMealDate ||
+          !it.lastMealType ||
+          !VALID_MEAL_TYPES.has(it.firstMealType) ||
+          !VALID_MEAL_TYPES.has(it.lastMealType)
+      )
+    ) {
       return NextResponse.json(
-        { success: false, error: 'Missing required registrationId or meal date/type fields.' },
+        { success: false, error: 'Missing or invalid registrationId or meal date/type fields.' },
         { status: 400 }
       );
     }
 
     await ensureCampExtensionSchema();
 
+    const targetIds = Array.from(new Set(requestedItems.map((it) => it.registrationId)));
+    if (targetIds.length !== requestedItems.length) {
+      return NextResponse.json(
+        { success: false, error: 'Duplicate registration IDs are not allowed in a single extension order.' },
+        { status: 400 }
+      );
+    }
     const regRes = await query(
-      `SELECT * FROM camp_registrations WHERE id = $1 LIMIT 1`,
-      [registrationId]
+      `SELECT * FROM camp_registrations WHERE id = ANY($1::uuid[])`,
+      [targetIds]
     );
-    if (regRes.rows.length === 0) {
-      return NextResponse.json({ success: false, error: 'Registration not found.' }, { status: 404 });
+    if (regRes.rows.length !== targetIds.length) {
+      return NextResponse.json({ success: false, error: 'One or more registrations were not found.' }, { status: 404 });
     }
-    const reg = regRes.rows[0];
-
-    // Ownership check: strictly only the owner of this registration can extend it
-    const regEmail = (reg.email || '').trim().toLowerCase();
-    const regSubEmail = (reg.submitted_by_email || '').trim().toLowerCase();
-    const regWhatsapp = String(reg.whatsapp || '').replace(/\D/g, '').slice(-10);
-    const regPocContact = String(reg.poc_contact || '').replace(/\D/g, '').slice(-10);
-
-    const isOwner =
-      (reg.submitted_by_user_id && reg.submitted_by_user_id === authUser.id) ||
-      (userEmail && (regEmail === userEmail || regSubEmail === userEmail)) ||
-      (userPhone && (regWhatsapp === userPhone || regPocContact === userPhone));
-
-    if (!isOwner) {
+    const regMap = new Map<string, any>(regRes.rows.map((r: any) => [String(r.id), r]));
+    const primaryReg = regRes.rows[0];
+    const campIds = new Set(regRes.rows.map((r: any) => String(r.camp_id)));
+    if (campIds.size !== 1) {
       return NextResponse.json(
-        { success: false, error: 'You are not authorized to extend this registration.' },
-        { status: 403 }
-      );
-    }
-
-    if (!reg.extension_allowed) {
-      return NextResponse.json(
-        { success: false, error: 'Date extension is not enabled for this pass. Please request Super Admin approval.' },
-        { status: 403 }
-      );
-    }
-
-    if (reg.is_cancelled) {
-      return NextResponse.json(
-        { success: false, error: 'Cannot extend a cancelled registration.' },
+        { success: false, error: 'All selected passes in a batch must belong to the same camp.' },
         { status: 400 }
       );
     }
 
-    const campRes = await query('SELECT * FROM camps WHERE id = $1 LIMIT 1', [reg.camp_id]);
+    for (const reg of regRes.rows) {
+      // Ownership check: owner/submitter/POC or Super Admin
+      const regEmail = (reg.email || '').trim().toLowerCase();
+      const regSubEmail = (reg.submitted_by_email || '').trim().toLowerCase();
+      const regWhatsapp = String(reg.whatsapp || '').replace(/\D/g, '').slice(-10);
+      const regPocContact = String(reg.poc_contact || '').replace(/\D/g, '').slice(-10);
+
+      const isOwner =
+        isSuperAdmin ||
+        (reg.submitted_by_user_id && reg.submitted_by_user_id === authUser.id) ||
+        (userEmail && (regEmail === userEmail || regSubEmail === userEmail)) ||
+        (userPhone && (regWhatsapp === userPhone || regPocContact === userPhone));
+
+      if (!isOwner) {
+        return NextResponse.json(
+          { success: false, error: `You are not authorized to modify registration for ${reg.participant_name}.` },
+          { status: 403 }
+        );
+      }
+
+      if (!reg.extension_allowed && !isSuperAdmin) {
+        return NextResponse.json(
+          { success: false, error: `Date modification is not enabled for ${reg.participant_name}. Please request Super Admin approval.` },
+          { status: 403 }
+        );
+      }
+
+      if (reg.is_cancelled) {
+        return NextResponse.json(
+          { success: false, error: `Cannot modify a cancelled registration (${reg.participant_name}).` },
+          { status: 400 }
+        );
+      }
+    }
+
+    const campRes = await query('SELECT * FROM camps WHERE id = $1 LIMIT 1', [primaryReg.camp_id]);
     if (campRes.rows.length === 0) {
       return NextResponse.json({ success: false, error: 'Camp not found.' }, { status: 404 });
     }
     const camp = campRes.rows[0];
 
-    const breakdown = computeCampExtensionCost(camp, reg, {
-      firstMealDate: String(firstMealDate),
-      firstMealType: String(firstMealType),
-      lastMealDate: String(lastMealDate),
-      lastMealType: String(lastMealType),
-    });
+    const surchargePercent = Number(camp.payment_config?.surcharge_percent || 0);
+    let totalExtraBase = 0;
+    const itemBreakdowns: any[] = [];
 
-    if (breakdown.newCost.mealCount <= 0) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid meal date/type selection. Last meal must be on or after first meal.' },
-        { status: 400 }
-      );
+    for (const item of requestedItems) {
+      const reg = regMap.get(item.registrationId);
+      const b = computeCampExtensionCost(camp, reg, {
+        firstMealDate: item.firstMealDate,
+        firstMealType: item.firstMealType,
+        lastMealDate: item.lastMealDate,
+        lastMealType: item.lastMealType,
+      });
+
+      if (b.newCost.mealCount <= 0) {
+        return NextResponse.json(
+          { success: false, error: `Invalid meal date/type selection for ${reg.participant_name}. Last meal must be on or after first meal.` },
+          { status: 400 }
+        );
+      }
+
+      const rawDelta = Math.round(b.newCost.entryCost - b.originalEntryCost);
+      if (rawDelta < 0) {
+        return NextResponse.json(
+          { success: false, error: 'Date reduction detected. Please submit via the Date Reduction / Refund option instead of Razorpay extension checkout.' },
+          { status: 400 }
+        );
+      }
+
+      totalExtraBase += b.extraBaseAmount;
+      itemBreakdowns.push({
+        registrationId: reg.id,
+        firstMealDate: item.firstMealDate,
+        firstMealType: item.firstMealType,
+        lastMealDate: item.lastMealDate,
+        lastMealType: item.lastMealType,
+        newMealCost: b.newCost.mealCost,
+        newAccCost: b.newCost.accCost,
+        newAcCost: b.newCost.acCost,
+        newEntryCost: b.newCost.entryCost,
+        newTotalCost: b.newTotalCost,
+        extraBaseAmount: b.extraBaseAmount,
+        surchargePercent,
+        surchargeAmount: b.surchargeAmount,
+        totalPayable: b.totalPayable,
+        daysOfStay: b.newCost.daysOfStay,
+        mealCount: b.newCost.mealCount,
+        breakdown: b,
+      });
     }
 
-    if (breakdown.extraBaseAmount <= 0 || breakdown.totalPayable <= 0) {
+    const totalSurcharge =
+      totalExtraBase > 0 && surchargePercent > 0
+        ? Math.round((totalExtraBase * surchargePercent) / 100)
+        : 0;
+    const totalPayable = totalExtraBase + totalSurcharge;
+
+    if (totalExtraBase <= 0 || totalPayable <= 0) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Selected dates do not add any extra charges beyond your already paid pass.',
-          breakdown,
+          error: 'Selected dates do not add any extra charges beyond your already paid pass(es).',
+          breakdown: itemBreakdowns[0]?.breakdown,
         },
         { status: 400 }
       );
@@ -121,8 +225,8 @@ export async function POST(req: NextRequest) {
     }
 
     const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
-    const amountPaise = Math.round(breakdown.totalPayable * 100);
-    const receipt = `ext_${String(reg.id).slice(0, 8)}_${Date.now().toString().slice(-6)}`;
+    const amountPaise = Math.round(totalPayable * 100);
+    const receipt = `ext_${String(primaryReg.id).slice(0, 8)}_${Date.now().toString().slice(-6)}`;
 
     const rzpOrder = await rzp.orders.create({
       amount: amountPaise,
@@ -131,32 +235,35 @@ export async function POST(req: NextRequest) {
       notes: {
         order_type: 'extension',
         camp_id: String(camp.id),
-        registration_id: String(reg.id),
-        participant_name: String(reg.participant_name || ''),
+        registration_id: String(primaryReg.id),
+        participant_count: String(itemBreakdowns.length),
+        participant_name: String(primaryReg.participant_name || ''),
       },
     });
 
-    const payerName = reg.participant_name || reg.poc_name || dbUser.name || 'Devotee';
-    const payerEmail = reg.email || userEmail || '';
-    const payerContact = reg.whatsapp || reg.poc_contact || dbUser.phone || '';
+    const payerName = primaryReg.poc_name || primaryReg.participant_name || dbUser.name || 'Devotee';
+    const payerEmail = primaryReg.email || userEmail || '';
+    const payerContact = primaryReg.poc_contact || primaryReg.whatsapp || dbUser.phone || '';
 
+    const firstItemMeta = itemBreakdowns[0];
     const extensionMetadata = {
-      registrationId: reg.id,
-      firstMealDate: String(firstMealDate),
-      firstMealType: String(firstMealType),
-      lastMealDate: String(lastMealDate),
-      lastMealType: String(lastMealType),
-      newMealCost: breakdown.newCost.mealCost,
-      newAccCost: breakdown.newCost.accCost,
-      newAcCost: breakdown.newCost.acCost,
-      newEntryCost: breakdown.newCost.entryCost,
-      newTotalCost: breakdown.newTotalCost,
-      extraBaseAmount: breakdown.extraBaseAmount,
-      surchargePercent: breakdown.surchargePercent,
-      surchargeAmount: breakdown.surchargeAmount,
-      totalPayable: breakdown.totalPayable,
-      daysOfStay: breakdown.newCost.daysOfStay,
-      mealCount: breakdown.newCost.mealCount,
+      registrationId: primaryReg.id,
+      firstMealDate: firstItemMeta.firstMealDate,
+      firstMealType: firstItemMeta.firstMealType,
+      lastMealDate: firstItemMeta.lastMealDate,
+      lastMealType: firstItemMeta.lastMealType,
+      newMealCost: firstItemMeta.newMealCost,
+      newAccCost: firstItemMeta.newAccCost,
+      newAcCost: firstItemMeta.newAcCost,
+      newEntryCost: firstItemMeta.newEntryCost,
+      newTotalCost: firstItemMeta.newTotalCost,
+      extraBaseAmount: totalExtraBase,
+      surchargePercent,
+      surchargeAmount: totalSurcharge,
+      totalPayable,
+      daysOfStay: firstItemMeta.daysOfStay,
+      mealCount: firstItemMeta.mealCount,
+      items: itemBreakdowns.map(({ breakdown: _b, ...rest }) => rest),
     };
 
     await query(
@@ -172,8 +279,8 @@ export async function POST(req: NextRequest) {
         payerName,
         payerEmail,
         payerContact,
-        breakdown.totalPayable,
-        reg.id,
+        totalPayable,
+        primaryReg.id,
         JSON.stringify(extensionMetadata),
       ]
     );
@@ -182,14 +289,20 @@ export async function POST(req: NextRequest) {
       success: true,
       orderId: rzpOrder.id,
       keyId,
-      amount: breakdown.totalPayable,
+      amount: totalPayable,
       amountPaise,
       currency: 'INR',
       campTitle: camp.title,
       payerName,
       payerEmail,
       payerContact,
-      breakdown,
+      breakdown: firstItemMeta.breakdown,
+      batchSummary: {
+        count: itemBreakdowns.length,
+        totalExtraBase,
+        totalSurcharge,
+        totalPayable,
+      },
     });
   } catch (error: any) {
     console.error('[extend-order] error:', error);

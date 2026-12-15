@@ -1511,8 +1511,8 @@ export async function processCampRefundAction(
 
     const refundReq = res.rows[0];
 
-    // Sync camp_registrations based on new refund request status
-    if (Array.isArray(refundReq.cancelled_registrations)) {
+    // Sync camp_registrations ONLY for full/partial-attendee cancellations (never cancel passes for PARTIAL_DAYS date reductions!)
+    if (refundReq.cancellation_type !== 'PARTIAL_DAYS' && Array.isArray(refundReq.cancelled_registrations)) {
       const regIds = refundReq.cancelled_registrations
         .map((cr: any) => cr.reg_id)
         .filter(Boolean);
@@ -1573,6 +1573,12 @@ export async function restoreCancelledCampPassAction(
       return { success: false, error: 'Refund request record not found.' };
     }
     const refundReq = reqRes.rows[0];
+    if (refundReq.cancellation_type === 'PARTIAL_DAYS') {
+      return {
+        success: false,
+        error: 'This is a date-reduction partial refund (passes are already active). No pass restoration is needed.'
+      };
+    }
     const campId = refundReq.camp_id;
 
     if (!isSuperAdmin && !isHigherAdmin) {
@@ -3101,10 +3107,12 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
       // Match refund accurately for this transaction's participants
       const participantIds = Array.isArray(t.participants) ? t.participants.map(p => p.id) : [];
       let txRefundAmount = 0;
+      let partialReductionAdjustment = 0;
       let matchedRefund: CampRefundRequest | null = null;
 
       for (const ref of allRefunds) {
         let isMatch = false;
+        let refMatchedAmount = 0;
         if (ref.group_id && ref.group_id === t.txn_id) {
           isMatch = true;
         }
@@ -3118,18 +3126,33 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
             if (participantIds.includes(cr.reg_id)) {
               isMatch = true;
               if (cr.refund_amount != null) {
-                txRefundAmount += Number(cr.refund_amount);
+                refMatchedAmount += Number(cr.refund_amount);
               }
             }
           }
         }
 
         if (isMatch) {
-          matchedRefund = ref;
-          if (txRefundAmount === 0 && ref.refund_amount) {
-            txRefundAmount = Math.min(t.total_amount, Number(ref.refund_amount));
+          if (refMatchedAmount === 0 && ref.refund_amount) {
+            refMatchedAmount = Math.min(t.total_amount + Number(ref.refund_amount), Number(ref.refund_amount));
+          }
+          txRefundAmount += refMatchedAmount;
+          if (ref.cancellation_type === 'PARTIAL_DAYS') {
+            // Since camp_registrations.total_cost was already lowered on date reduction,
+            // add back the reduced amount to gross/collected so totalCollected - totalRefunded is exact (no double counting).
+            partialReductionAdjustment += refMatchedAmount;
+          }
+          if (!matchedRefund || ref.cancellation_type !== 'PARTIAL_DAYS') {
+            matchedRefund = ref;
           }
         }
+      }
+
+      if (partialReductionAdjustment > 0) {
+        t.total_amount += partialReductionAdjustment;
+        t.gross_amount += partialReductionAdjustment;
+        t.net_camp_fee = (t.net_camp_fee || 0) + partialReductionAdjustment;
+        t.gross_paid_amount = (t.gross_paid_amount || 0) + partialReductionAdjustment;
       }
 
       t.refund = matchedRefund;
@@ -4139,7 +4162,8 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
 
     let refundRequests: CampRefundRequest[] = [];
     if (registrations.length > 0) {
-      const regIds = registrations.map(r => r.id);
+      const regIds = registrations.map(r => r.id).filter(Boolean);
+      const regIdStrings = regIds.map(id => String(id));
       const groupIds = Array.from(new Set(registrations.map(r => r.group_id).filter(Boolean)));
 
       const refundSql = `
@@ -4147,9 +4171,14 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
         WHERE registration_id = ANY($1) 
            OR group_id = ANY($2)
            OR ($3 <> '' AND LOWER(email) = $3)
+           OR EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(COALESCE(cancelled_registrations, '[]'::jsonb)) elem
+             WHERE elem->>'reg_id' = ANY($4::text[])
+           )
         ORDER BY created_at DESC
       `;
-      const refundRes = await query(refundSql, [regIds, groupIds, cleanEmail]);
+      const refundRes = await query(refundSql, [regIds, groupIds, cleanEmail, regIdStrings]);
       refundRequests = refundRes.rows;
     }
 
@@ -4314,20 +4343,26 @@ export async function verifyCampRegistrationAction(registrationId: string) {
       }
     }
 
-    // Check for refund requests
+    // Check for refund requests (separate full cancellation refunds from PARTIAL_DAYS date reductions)
     const refundSql = `
       SELECT * FROM camp_refund_requests 
       WHERE registration_id = $1 
-      ORDER BY created_at DESC 
-      LIMIT 1
+         OR EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(COALESCE(cancelled_registrations, '[]'::jsonb)) elem
+           WHERE elem->>'reg_id' = $1::text
+         )
+      ORDER BY created_at DESC
     `;
     const refundRes = await query(refundSql, [cleanId]);
-    const refund = refundRes.rows[0] || null;
+    const refund = refundRes.rows.find((r: any) => r.cancellation_type !== 'PARTIAL_DAYS') || null;
+    const partialRefund = refundRes.rows.find((r: any) => r.cancellation_type === 'PARTIAL_DAYS') || null;
 
     return {
       success: true,
       registration,
       refund,
+      partialRefund,
     };
   } catch (error: any) {
     console.error('verifyCampRegistrationAction error:', error);
@@ -4799,9 +4834,18 @@ export async function verifyAndPunchMealPassAction(data: {
       };
     }
 
-    // Check Cancellation / Refund
+    // Check Cancellation / Refund (exclude PARTIAL_DAYS date-reduction partial refunds since passes remain active)
     const refundRes = await query(
-      'SELECT status FROM camp_refund_requests WHERE registration_id = $1 ORDER BY created_at DESC LIMIT 1',
+      `SELECT status FROM camp_refund_requests 
+       WHERE (
+         registration_id = $1 OR EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(COALESCE(cancelled_registrations, '[]'::jsonb)) elem
+           WHERE elem->>'reg_id' = $1::text
+         )
+       )
+       AND COALESCE(cancellation_type, 'FULL') <> 'PARTIAL_DAYS'
+       ORDER BY created_at DESC LIMIT 1`,
       [r.id]
     );
     const refund = refundRes.rows[0];

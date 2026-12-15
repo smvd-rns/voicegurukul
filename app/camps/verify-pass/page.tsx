@@ -26,6 +26,7 @@ function VerifyPassContent() {
   const [data, setData] = useState<{
     registration: any;
     refund: any;
+    partialRefund?: any;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +58,7 @@ function VerifyPassContent() {
         setData({
           registration: res.registration,
           refund: res.refund,
+          partialRefund: (res as any).partialRefund || null,
         });
       } else {
         setData(null);
@@ -102,8 +104,11 @@ function VerifyPassContent() {
 
   const reg = data?.registration;
   const refund = data?.refund;
-  const isRefunded = refund?.status === 'refunded' || reg?.payment_status === 'refunded';
-  const isRefundPending = refund?.status === 'pending';
+  const partialRefund = data?.partialRefund;
+  const isRefunded =
+    (refund && refund.cancellation_type !== 'PARTIAL_DAYS' && refund.status === 'refunded') ||
+    reg?.payment_status === 'refunded';
+  const isRefundPending = refund && refund.cancellation_type !== 'PARTIAL_DAYS' && refund.status === 'pending';
   const isCancelled = reg?.is_cancelled || isRefunded;
   const isPaymentPending = reg?.payment_status === 'pending' || reg?.payment_status === 'processing';
 
@@ -296,6 +301,16 @@ function VerifyPassContent() {
                 <div className="text-[11px] text-slate-500">{reg.voice_name || reg.parent_temple || 'VOICE'}</div>
               </div>
             </div>
+            {partialRefund && (
+              <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold flex items-center justify-between gap-2">
+                <span>
+                  📅 Dates Modified (Pass Active) • Partial Refund: ₹{Number(partialRefund.refund_amount || 0).toLocaleString('en-IN')}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[10px] font-bold uppercase">
+                  {partialRefund.status === 'refunded' ? 'Refunded' : partialRefund.status === 'rejected' ? 'Rejected' : 'Pending Payout'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 3. FULL PRASADAM COUPON CARD WITH MEAL MATRIX (Only for approved registrations) */}

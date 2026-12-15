@@ -658,6 +658,7 @@ function CampDashboardContent() {
   // Ticket Modal State
   const [viewTicketReg, setViewTicketReg] = useState<any | null>(null);
   const [extendModalReg, setExtendModalReg] = useState<any | null>(null);
+  const [extendModalSelectAll, setExtendModalSelectAll] = useState(false);
 
   // Cancellation & Refund Modal State
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -1602,21 +1603,28 @@ const resolveCampPassState = (reg: any, refunds: CampRefundRequest[]) => {
   const isCompleted = !isWaitingList && (['completed', 'free', 'role_waiver'].includes(paymentStatus) || String(reg.payment_method || '').toUpperCase() === 'FREE');
   const isExplicitlyCancelled = Boolean(reg.is_cancelled || paymentStatus === 'refunded' || paymentStatus === 'cancelled');
 
-  // Only link a refund request if this specific registration is cancelled
+  const matchesRefund = (ref: CampRefundRequest) => {
+    if (Array.isArray(ref.cancelled_registrations) && ref.cancelled_registrations.length > 0) {
+      return ref.cancelled_registrations.some((cr: any) => cr.reg_id === reg.id);
+    }
+    return ref.registration_id === reg.id || (Boolean(reg.group_id) && ref.group_id === reg.group_id);
+  };
+
+  // Only link a cancellation refund request if this specific registration is cancelled (exclude PARTIAL_DAYS)
   const refund = isExplicitlyCancelled
-    ? refunds.find((ref) => {
-        if (Array.isArray(ref.cancelled_registrations) && ref.cancelled_registrations.length > 0) {
-          return ref.cancelled_registrations.some((cr: any) => cr.reg_id === reg.id);
-        }
-        return ref.registration_id === reg.id || (Boolean(reg.group_id) && ref.group_id === reg.group_id);
-      })
+    ? refunds.find((ref) => ref.cancellation_type !== 'PARTIAL_DAYS' && matchesRefund(ref))
     : undefined;
 
-  const isCancelled = Boolean(isExplicitlyCancelled || refund?.status === 'refunded');
+  // Separately track PARTIAL_DAYS date-reduction refund requests (pass stays active)
+  const partialRefund = !isExplicitlyCancelled
+    ? refunds.find((ref) => ref.cancellation_type === 'PARTIAL_DAYS' && matchesRefund(ref))
+    : undefined;
+
+  const isCancelled = Boolean(isExplicitlyCancelled || (refund && refund.cancellation_type !== 'PARTIAL_DAYS' && refund.status === 'refunded'));
   const isPendingRefund = Boolean(refund?.status === 'pending');
   const isPendingApproval = !isCompleted && !isCancelled && !isWaitingList;
 
-  return { paymentStatus, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval, refund };
+  return { paymentStatus, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval, refund, partialRefund };
 };
 
 // 3. Cascading Status Counts: Dynamically scoped by both Main Camp and Sub-Camp
@@ -3824,6 +3832,35 @@ return (
             </div>
           )}
 
+          {/* Batch Date Modification Banner (when Super Admin enabled modification for 2+ passes) */}
+          {(() => {
+            const modifiable = displayedRegistrations.filter(
+              (r) => !r.is_cancelled && Boolean((r as any).extension_allowed)
+            );
+            if (modifiable.length < 2) return null;
+            return (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 text-xs shadow-2xs">
+                <div className="flex items-center gap-2 text-amber-950 font-semibold">
+                  <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Super Admin has enabled <strong>Date Modification</strong> for{' '}
+                    <strong>{modifiable.length} passes</strong>. You can extend or reduce dates for a single pass or the whole batch together.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtendModalSelectAll(true);
+                    setExtendModalReg(modifiable[0]);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-xs shadow-sm cursor-pointer shrink-0 self-start sm:self-auto"
+                >
+                  Modify Batch Dates ({modifiable.length})
+                </button>
+              </div>
+            );
+          })()}
+
           {regsLoading ? (
             <div className="bg-white rounded-2xl p-8 sm:p-12 text-center border border-gray-200">
               <Loader2 className="w-7 h-7 sm:w-8 sm:h-8 text-amber-600 animate-spin mx-auto mb-2.5 sm:mb-3" />
@@ -3870,7 +3907,7 @@ return (
           ) : (
             <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3.5 sm:gap-4">
               {displayedRegistrations.map((reg) => {
-                const { refund, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
+                const { refund, partialRefund, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
                 const tokenNumber = (reg as any).serial_no || (reg as any).token_no || 1;
 
                 // Dynamic Theme: Cancelled -> Light Red / Off-Red; Waiting List -> Royal Purple; Pending -> Warm Amber/Yellow; Confirmed -> Subcamp
@@ -4025,15 +4062,48 @@ return (
                             {(() => {
                               const rawHist = (reg as any).extension_history;
                               const hist = Array.isArray(rawHist) ? rawHist : (typeof rawHist === 'string' ? (() => { try { return JSON.parse(rawHist); } catch { return []; } })() : []);
-                              const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_amount || 0), 0);
-                              return extAmt > 0 ? (
-                                <span
-                                  className="text-[8.5px] sm:text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 whitespace-nowrap"
-                                  title={`Includes ₹${extAmt.toLocaleString('en-IN')} paid for extending camp dates`}
+                              const extAmt = hist.reduce((s: number, h: any) => s + Number(h?.extra_base_paid ?? h?.extra_base_amount ?? 0), 0);
+                              const redAmt = hist.reduce((s: number, h: any) => s + Number(h?.refund_amount || 0), 0);
+                              return (
+                                <>
+                                  {extAmt > 0 && (
+                                    <span
+                                      className="text-[8.5px] sm:text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-950 border border-indigo-300 whitespace-nowrap"
+                                      title={`Includes ₹${extAmt.toLocaleString('en-IN')} paid for extending camp dates`}
+                                    >
+                                      Extended (+₹{extAmt.toLocaleString('en-IN')})
+                                    </span>
+                                  )}
+                                  {redAmt > 0 && !partialRefund && (
+                                    <span
+                                      className="text-[8.5px] sm:text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 whitespace-nowrap"
+                                      title={`Dates reduced • ₹${redAmt.toLocaleString('en-IN')} refund requested`}
+                                    >
+                                      Reduced (−₹{redAmt.toLocaleString('en-IN')})
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
+                            {partialRefund && (() => {
+                              const matchItem = Array.isArray(partialRefund.cancelled_registrations)
+                                ? partialRefund.cancelled_registrations.find((cr: any) => cr.reg_id === reg.id)
+                                : null;
+                              const pAmt = Number(matchItem?.refund_amount ?? partialRefund.refund_amount ?? 0);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingRefundStatus({ reg, refund: partialRefund })}
+                                  className="text-[8.5px] sm:text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 whitespace-nowrap cursor-pointer"
+                                  title="Click to view partial refund status for reduced camp dates"
                                 >
-                                  Extended (+₹{extAmt.toLocaleString('en-IN')})
-                                </span>
-                              ) : null;
+                                  {partialRefund.status === 'refunded'
+                                    ? `Partial Refunded (₹${pAmt.toLocaleString('en-IN')})`
+                                    : partialRefund.status === 'rejected'
+                                      ? `Partial Refund Rejected`
+                                      : `Refund Pending (₹${pAmt.toLocaleString('en-IN')})`}
+                                </button>
+                              );
                             })()}
                           </div>
                         </div>
@@ -4057,12 +4127,19 @@ return (
                           {isCompleted && !isCancelled && Boolean((reg as any).extension_allowed) && (
                             <button
                               type="button"
-                              onClick={() => setExtendModalReg(reg)}
+                              onClick={() => {
+                                setExtendModalSelectAll(false);
+                                setExtendModalReg(reg);
+                              }}
                               className="px-2.5 py-1 sm:px-3 sm:py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white font-black rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs transition-all flex items-center gap-1 sm:gap-1.5 cursor-pointer shadow-md hover:shadow-lg hover:scale-[1.02]"
-                              title="Extend your camp dates and pay only the extra difference (no late fee)"
+                              title={
+                                (reg as any).date_modification_mode === 'extend'
+                                  ? 'Extend your camp dates and pay only the extra difference (no late fee)'
+                                  : 'Modify your camp dates (extend or reduce) for this pass or your batch'
+                              }
                             >
                               <Calendar className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-                              <span>Extend Dates</span>
+                              <span>{(reg as any).date_modification_mode === 'extend' ? 'Extend Dates' : 'Modify Dates'}</span>
                             </button>
                           )}
                           {isCompleted && !isCancelled && (
@@ -7148,6 +7225,7 @@ return (
           {/* Status Banner */}
           {(() => {
             const status = viewingRefundStatus.refund?.status;
+            const isPartialDays = viewingRefundStatus.refund?.cancellation_type === 'PARTIAL_DAYS';
             const isRefunded = status === 'refunded';
             const isPending = status === 'pending';
             const isRejected = status === 'rejected';
@@ -7158,10 +7236,10 @@ return (
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
                     <span className="font-black text-xs sm:text-sm block text-emerald-900">
-                      Refund Completed &amp; Disbursed
+                      {isPartialDays ? 'Date-Reduction Refund Completed' : 'Refund Completed & Disbursed'}
                     </span>
                     <p className="text-[11px] text-emerald-800 mt-0.5 leading-relaxed">
-                      Your refund has been approved and successfully processed by the ISKCON NVCC Accounts Department.
+                      Your {isPartialDays ? 'partial price-difference ' : ''}refund has been approved and successfully processed by the ISKCON NVCC Accounts Department.
                     </p>
                   </div>
                 </div>
@@ -7177,10 +7255,12 @@ return (
                   <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <span className="font-black text-xs sm:text-sm block text-amber-900">
-                      Cancellation Under Review
+                      {isPartialDays ? 'Date-Reduction Refund Pending Payout' : 'Cancellation Under Review'}
                     </span>
                     <p className="text-[11px] text-amber-800 mt-0.5 leading-relaxed">
-                      Your cancellation &amp; refund request is currently undergoing review and audit by the accounts team. {refundInstructions}
+                      {isPartialDays
+                        ? 'Your pass has been updated with the revised dates and remains ACTIVE. The price-difference refund is queued for payout by Accounts.'
+                        : `Your cancellation & refund request is currently undergoing review and audit by the accounts team. ${refundInstructions}`}
                     </p>
                   </div>
                 </div>
@@ -7225,7 +7305,9 @@ return (
             const matchingAtt = ref?.cancelled_registrations?.find((cr: any) => cr.reg_id === reg?.id) as any;
 
             const discount = Number(reg?.discount_amount || matchingAtt?.discount_amount || 0);
-            const rawTotal = Number(reg?.total_cost ?? matchingAtt?.original_total ?? ref?.original_total_amount ?? 0);
+            const rawTotal = ref?.cancellation_type === 'PARTIAL_DAYS'
+              ? Number(matchingAtt?.original_total ?? ref?.original_total_amount ?? reg?.total_cost ?? 0)
+              : Number(reg?.total_cost ?? matchingAtt?.original_total ?? ref?.original_total_amount ?? 0);
             const isFree = ['COUPON', 'ROLE_WAIVER', 'FREE'].includes(String(reg?.payment_method || '').toUpperCase()) || discount >= rawTotal;
             const netCampPaid = isFree
               ? 0
@@ -7806,11 +7888,16 @@ return (
       isSuperAdmin={isSuperAdmin}
     />
 
-    {/* Camp Date Extension Modal (Only available when Super Admin enables it on a specific pass) */}
+    {/* Camp Date Modification Modal (Extend or Reduce when Super Admin enables it) */}
     <CampDateExtensionModal
       isOpen={Boolean(extendModalReg)}
-      onClose={() => setExtendModalReg(null)}
+      onClose={() => {
+        setExtendModalReg(null);
+        setExtendModalSelectAll(false);
+      }}
       registration={extendModalReg}
+      eligibleBatchRegistrations={userRegistrations}
+      initialSelectAll={extendModalSelectAll}
       onExtensionSuccess={fetchUserRegistrations}
     />
   </>

@@ -1552,36 +1552,44 @@ export async function sendCampAccommodationCorrectionEmail(params: {
 export async function sendCampExtensionAllowedEmail(params: {
     userEmail: string;
     participantName: string;
+    participantNames?: string[];
     campTitle: string;
     currentFirstMealDate?: string;
     currentFirstMealType?: string;
     currentLastMealDate?: string;
     currentLastMealType?: string;
     campDashboardUrl?: string;
+    mode?: 'extend' | 'modify';
 }) {
     const {
         userEmail,
         participantName,
+        participantNames,
         campTitle,
         currentFirstMealDate,
         currentFirstMealType,
         currentLastMealDate,
         currentLastMealType,
-        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp'
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp',
+        mode = 'modify'
     } = params;
 
-    const subject = `Camp Date Extension Enabled: ${campTitle}`;
+    const isModify = mode === 'modify';
+    const isBatch = Array.isArray(participantNames) && participantNames.length > 1;
+    const actionLabel = isModify ? 'Camp Date Modification' : 'Camp Date Extension';
+    const buttonLabel = isModify ? 'Go to My Passes & Modify Dates' : 'Go to My Passes & Extend Dates';
+    const subject = `${actionLabel} Enabled: ${campTitle}`;
 
     const htmlBody = `
         <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${participantName}</strong>,</p>
         <p style="font-size: 15px; color: #334155; line-height: 1.6;">
-            A Super Administrator has enabled <strong>Camp Date Extension</strong> for your registration in <strong>${campTitle}</strong>.
+            A Super Administrator has enabled <strong>${actionLabel}</strong> for ${isBatch ? `<strong>${participantNames!.length} registrations</strong>` : 'your registration'} in <strong>${campTitle}</strong>.
         </p>
 
         <div style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 20px; margin: 22px 0;">
             <div style="margin-bottom: 12px;">
                 <span style="font-size: 13px; font-weight: 800; color: #166534; text-transform: uppercase; letter-spacing: 0.05em;">
-                    &#10004; Date Extension Approved
+                    &#10004; ${actionLabel} Approved
                 </span>
             </div>
             <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
@@ -1589,6 +1597,12 @@ export async function sendCampExtensionAllowedEmail(params: {
                     <td style="padding: 6px 0; color: #166534; font-weight: 600; width: 42%;">Camp Event:</td>
                     <td style="padding: 6px 0; color: #052e16; font-weight: 700;">${campTitle}</td>
                 </tr>
+                ${isBatch ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #166534; font-weight: 600; vertical-align: top;">Participants (${participantNames!.length}):</td>
+                    <td style="padding: 6px 0; color: #052e16; font-weight: 700;">${participantNames!.join(', ')}</td>
+                </tr>
+                ` : ''}
                 ${currentFirstMealDate ? `
                 <tr>
                     <td style="padding: 6px 0; color: #166534; font-weight: 600;">Current Check-in Meal:</td>
@@ -1605,18 +1619,96 @@ export async function sendCampExtensionAllowedEmail(params: {
         </div>
 
         <p style="font-size: 14px; color: #334155; line-height: 1.6;">
-            You can now visit <strong>My Passes</strong>, click <strong>Extend Dates</strong> on your pass, choose your new dates &amp; meals, and pay only the extra difference (with <strong>no late fee</strong>). Your pass and QR code will update automatically after payment.
+            ${isModify
+                ? 'You can now visit <strong>My Passes</strong>, click <strong>Modify Dates</strong>, select one or multiple approved passes, and choose your updated dates &amp; meals. If you extend, you pay only the extra difference (with <strong>no late fee</strong>); if you reduce days, the price difference will automatically be submitted as a refund request for Accounts, and all passes will update immediately.'
+                : 'You can now visit <strong>My Passes</strong>, click <strong>Extend Dates</strong> on your pass, choose your new dates &amp; meals, and pay only the extra difference (with <strong>no late fee</strong>). Your pass and QR code will update automatically after payment.'
+            }
         </p>
 
         <div style="text-align: center; margin: 24px 0;">
             <a href="${campDashboardUrl}" style="display: inline-block; background-color: #059669; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
-                Go to My Passes &amp; Extend Dates
+                ${buttonLabel}
             </a>
         </div>
     `;
 
-    const htmlContent = getEmailWrapper('Camp Date Extension Enabled', htmlBody);
+    const htmlContent = getEmailWrapper(`${actionLabel} Enabled`, htmlBody);
 
+    return await dispatchEmail({
+        to: userEmail,
+        subject,
+        html: htmlContent,
+    });
+}
+
+export async function sendCampDateReductionConfirmationEmail(params: {
+    userEmail: string;
+    participantName: string;
+    campTitle: string;
+    participantCount: number;
+    previousSummary: string;
+    newSummary: string;
+    oldTotal: number;
+    newTotal: number;
+    refundAmount: number;
+    campDashboardUrl?: string;
+}) {
+    const {
+        userEmail,
+        participantName,
+        campTitle,
+        participantCount,
+        previousSummary,
+        newSummary,
+        oldTotal,
+        newTotal,
+        refundAmount,
+        campDashboardUrl = 'https://voicegurukul.com/dashboard/camp',
+    } = params;
+
+    const subject = `Camp Dates Modified & Pass Updated: ${campTitle}`;
+
+    const htmlBody = `
+        <p style="margin-top: 0; font-size: 16px; color: #334155;">Hare Krishna <strong>${participantName}</strong>,</p>
+        <p style="font-size: 15px; color: #334155; line-height: 1.6;">
+            Your camp dates for <strong>${participantCount} pass${participantCount > 1 ? 'es' : ''}</strong> in <strong>${campTitle}</strong> have been updated and your digital pass(es) &amp; QR code(s) now reflect the revised schedule.
+        </p>
+
+        <div style="background-color: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 18px; margin: 20px 0;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                    <td style="padding: 6px 0; color: #475569; font-weight: 600; width: 42%;">Previous Dates:</td>
+                    <td style="padding: 6px 0; color: #0f172a; font-weight: 600;">${previousSummary}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #475569; font-weight: 600;">Updated Dates:</td>
+                    <td style="padding: 6px 0; color: #059669; font-weight: 800;">${newSummary}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #475569; font-weight: 600;">Previously Paid:</td>
+                    <td style="padding: 6px 0; color: #0f172a; font-weight: 700;">&#8377;${oldTotal.toLocaleString('en-IN')}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #475569; font-weight: 600;">Revised Camp Fee:</td>
+                    <td style="padding: 6px 0; color: #0f172a; font-weight: 700;">&#8377;${newTotal.toLocaleString('en-IN')}</td>
+                </tr>
+                ${refundAmount > 0 ? `
+                <tr>
+                    <td style="padding: 6px 0; color: #b45309; font-weight: 700;">Refund Requested:</td>
+                    <td style="padding: 6px 0; color: #b45309; font-weight: 900;">&#8377;${refundAmount.toLocaleString('en-IN')} (Pending Accounts Payout)</td>
+                </tr>
+                ` : ''}
+            </table>
+        </div>
+
+        <div style="text-align: center; margin: 24px 0;">
+            <a href="${campDashboardUrl}" style="display: inline-block; background-color: #059669; color: #ffffff; font-weight: 700; font-size: 14px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+                View Updated Pass(es)
+            </a>
+        </div>
+    `;
+
+    const htmlContent = getEmailWrapper('Camp Dates Updated', htmlBody);
     return await dispatchEmail({
         to: userEmail,
         subject,
