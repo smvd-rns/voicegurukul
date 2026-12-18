@@ -7,7 +7,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { logout } from '@/lib/supabase/auth';
 import { getRoleDisplayName, getHighestRole } from '@/lib/utils/roles';
-import { Menu, X, Home, BarChart3, Users, Settings, LogOut, Upload, Building2, MapPin, UserCheck, CheckCircle2, UserCircle2, Briefcase, Mic, Globe, Radio, Shield, BookOpen, Calendar, CreditCard, MoreHorizontal, ShoppingBag, Database, Heart, PanelLeftClose, PanelLeftOpen, Tent, Clock, Receipt } from 'lucide-react';
+import { Menu, X, Home, BarChart3, Users, Settings, LogOut, Upload, Building2, MapPin, UserCheck, CheckCircle2, UserCircle2, Briefcase, Mic, Globe, Radio, Shield, BookOpen, Calendar, CreditCard, MoreHorizontal, ShoppingBag, Database, Heart, PanelLeftClose, PanelLeftOpen, Tent, Clock, Receipt, Trophy } from 'lucide-react';
 import ProfileCompletionModal from '@/components/auth/ProfileCompletionModal';
 import ChangePasswordModal from '@/components/dashboard/ChangePasswordModal';
 import { KeyRound } from 'lucide-react';
@@ -31,6 +31,32 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
    const pathname = usePathname();
    const [showProfileModal, setShowProfileModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [awardsFestivalAccess, setAwardsFestivalAccess] = useState<{
+    hasEligibleFestival: boolean;
+    hasAnyViewerAccess: boolean;
+  }>({ hasEligibleFestival: false, hasAnyViewerAccess: false });
+
+  useEffect(() => {
+    let active = true;
+    if (!userData?.id) {
+      setAwardsFestivalAccess({ hasEligibleFestival: false, hasAnyViewerAccess: false });
+      return;
+    }
+    fetch('/api/awards-festival/access')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success) {
+          setAwardsFestivalAccess({
+            hasEligibleFestival: Boolean(data.hasEligibleFestival),
+            hasAnyViewerAccess: Boolean(data.hasAnyViewerAccess),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [userData?.id]);
 
    const { theme, themeName, setTheme } = useTheme();
 
@@ -281,6 +307,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       baseNavigation.push({ name: 'Project Manager', href: '/dashboard/project-manager', icon: Briefcase });
     }
 
+    if (awardsFestivalAccess.hasEligibleFestival || (awardsFestivalAccess.hasAnyViewerAccess && !isSuperAdmin)) {
+      baseNavigation.push({ name: 'Awards Festival', href: '/dashboard/awards-festival', icon: Trophy });
+    }
+
     // Add Admin Dashboard if user is any admin (except super admin who has it already, handled separately?)
     // Usually Super Admin uses /dashboard/admin. 
     // Managing Director is using /dashboard/managing-director.
@@ -306,7 +336,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
     return baseNavigation;
-  }, [userData, isPending]);
+  }, [userData, isPending, awardsFestivalAccess]);
 
   return (
     <div className="t-page-bg h-screen flex overflow-hidden transition-colors duration-500">

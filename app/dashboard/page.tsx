@@ -319,14 +319,14 @@ export default function DashboardPage() {
               </div>
 
               {/* Clean verse plaque: non-italic so IAST diacritics render crisply */}
-              <div className="mt-3.5 rounded-2xl bg-gradient-to-br from-[#F3F8F6] to-[#FCF8F1] border border-teal-100/90 px-4 py-3.5 text-center space-y-1">
+              <div className="mt-3.5 rounded-2xl bg-gradient-to-br from-[#F3F8F6] to-[#FCF8F1] border border-teal-100/90 px-2.5 sm:px-4 py-3 sm:py-3.5 text-center space-y-1.5">
                 {dailySloka.sanskrit
                   .split(/\s*\|\|\s*|\s*\|\s*/)
                   .filter(Boolean)
                   .map((line, i, arr) => (
                     <p
                       key={i}
-                      className="text-[14px] sm:text-[15.5px] font-semibold text-teal-950 leading-relaxed tracking-[0.01em]"
+                      className="text-[12px] min-[400px]:text-[13px] sm:text-[15.5px] font-semibold text-teal-950 leading-snug sm:leading-relaxed text-balance"
                     >
                       {line}
                       {i < arr.length - 1 ? ' |' : ' ||'}

@@ -5,7 +5,7 @@ import {
     Users, FileText, Activity, Shield, Settings, UserPlus, Database,
     AlertCircle, Briefcase, BarChart, UserCircle, Building2, MapPin,
     UserCheck, CheckCircle2, Upload, Radio, MessageSquare, ChevronRight,
-    CreditCard, GraduationCap, Sliders, Tent
+    CreditCard, GraduationCap, Sliders, Tent, Trophy
 } from 'lucide-react';
 
 export default function AdminDashboardPage() {
@@ -23,6 +23,14 @@ export default function AdminDashboardPage() {
             description: 'Host & manage camps, dates, fees & registrations',
             icon: Tent,
             href: '/dashboard/admin/camps',
+            color: 'text-amber-600',
+            bgColor: 'bg-amber-100',
+        },
+        {
+            title: 'Awards Festival',
+            description: 'Create award festivals, dynamic awards, quotas & monitor videos',
+            icon: Trophy,
+            href: '/dashboard/admin/awards-festival',
             color: 'text-amber-600',
             bgColor: 'bg-amber-100',
         },

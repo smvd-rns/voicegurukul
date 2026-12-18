@@ -6,6 +6,7 @@ import Razorpay from 'razorpay';
 import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferRejectedPocEmail, sendCampTransferCorrectionEmail, sendCampAccommodationCorrectionEmail, sendCampSpotRegistrationInviteEmail } from '@/lib/utils/email';
 import { isCampEligibleForSpotRegistration } from '@/lib/camps/spot-registration';
 import { ensureAccommodationCorrectionSchema, isPassReleaseEligible, getAlreadyPaidAmount } from '@/lib/camps/accommodation-correction';
+import { ensureRegistrationDeskSchema } from '@/lib/camps/registration-desk';
 
 import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
@@ -43,7 +44,7 @@ async function verifyAdminAuth() {
     'SELECT camp_id, permission_type FROM camp_admin_allocations WHERE user_id = $1',
     [user.id]
   );
-  const campAllocations = allocRes.rows as { camp_id: string; permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' }[];
+  const campAllocations = allocRes.rows as { camp_id: string; permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' }[];
 
   if (!isHigherAdmin && campAllocations.length === 0) {
     throw new Error('Forbidden: Super Admin or Camp Coordinator privileges required');
@@ -4501,8 +4502,8 @@ export async function getCampAllocationsAction(campId?: string) {
 export async function assignCampStaffAction(data: {
   userId: string;
   campId: string;
-  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration';
-  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration')[];
+  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk';
+  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk')[];
   notes?: string;
 }) {
   try {
@@ -4511,7 +4512,9 @@ export async function assignCampStaffAction(data: {
       throw new Error('Forbidden: Super Admin privileges required to assign staff');
     }
 
-    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration')[] =
+    await ensureRegistrationDeskSchema();
+
+    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk')[] =
       data.permissionTypes && data.permissionTypes.length > 0
         ? data.permissionTypes
         : data.permissionType
@@ -4627,7 +4630,7 @@ export async function getUserAllocatedCampsAction() {
       const camps = res.rows.map(c => ({
         ...c,
         user_role: 'super_admin',
-        user_roles: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'both'],
+        user_roles: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'registration_desk', 'both'],
       }));
       return { success: true, camps, isSuperAdmin: true };
     }
@@ -4683,12 +4686,13 @@ export async function getCampUserAccessAction(campId: string) {
         success: true,
         isSuperAdmin: true,
         permission: 'super_admin' as const,
-        permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'both'] as string[],
+        permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'registration_desk', 'both'] as string[],
         canAttendance: true,
         canRefunds: true,
         canPrasadam: true,
         canScan: true,
         canPaymentApprovals: true,
+        canRegistrationDesk: true,
       };
     }
 
@@ -4701,10 +4705,11 @@ export async function getCampUserAccessAction(campId: string) {
     const canPrasadam = isSuperAdmin || hasBoth || permissions.includes('prasadam');
     const canScan = isSuperAdmin || hasBoth || permissions.includes('scan_pass') || permissions.includes('attendance') || permissions.includes('prasadam');
     const canPaymentApprovals = isSuperAdmin || hasBoth || permissions.includes('payment_approvals');
+    const canRegistrationDesk = isSuperAdmin || hasBoth || permissions.includes('registration_desk') || permissions.includes('attendance');
 
     const primaryPermission = hasBoth
       ? 'both'
-      : (permissions[0] as 'attendance' | 'refunds' | 'prasadam' | 'scan_pass' | 'payment_approvals' | null) || null;
+      : (permissions[0] as 'attendance' | 'refunds' | 'prasadam' | 'scan_pass' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | null) || null;
 
     return {
       success: true,
@@ -4716,6 +4721,7 @@ export async function getCampUserAccessAction(campId: string) {
       canPrasadam,
       canScan,
       canPaymentApprovals,
+      canRegistrationDesk,
     };
   } catch (error: any) {
     return {
@@ -4729,6 +4735,7 @@ export async function getCampUserAccessAction(campId: string) {
       canPrasadam: false,
       canScan: false,
       canPaymentApprovals: false,
+      canRegistrationDesk: false,
     };
   }
 }
@@ -7746,5 +7753,179 @@ export async function verifyAndApproveAccommodationUpgradeAction(
   } catch (error: any) {
     console.error('verifyAndApproveAccommodationUpgradeAction error:', error);
     return { success: false, error: error.message || 'Failed to approve balance payment.' };
+  }
+}
+
+/**
+ * Registration Desk: Fetch camp details and confirmed/active participants for check-in & band handover
+ */
+export async function getCampRegistrationDeskDataAction(campId: string) {
+  try {
+    await ensureRegistrationDeskSchema();
+    const { isSuperAdmin, isHigherAdmin, campAllocations } = await verifyAdminAuth();
+
+    if (!isSuperAdmin && !isHigherAdmin) {
+      const hasPerm = campAllocations.some(
+        (a) =>
+          String(a.camp_id) === String(campId) &&
+          ['registration_desk', 'attendance', 'both'].includes(a.permission_type)
+      );
+      if (!hasPerm) {
+        return {
+          success: false,
+          error: 'Forbidden: Registration Desk permission is required for this camp.',
+        };
+      }
+    }
+
+    const campRes = await query(
+      `SELECT id, title, slug, venue, start_date, end_date, status
+       FROM camps
+       WHERE id = $1`,
+      [campId]
+    );
+
+    if (campRes.rows.length === 0) {
+      return { success: false, error: 'Camp not found.' };
+    }
+
+    const regRes = await query(
+      `SELECT
+        r.id,
+        r.camp_id,
+        r.group_id,
+        r.participant_name,
+        r.whatsapp,
+        r.email,
+        r.voice_name,
+        r.parent_temple,
+        r.current_center,
+        r.camp_track,
+        r.participant_type,
+        r.gender,
+        r.age,
+        r.first_meal_date,
+        r.first_meal_type,
+        r.last_meal_date,
+        r.last_meal_type,
+        r.accommodation,
+        r.payment_status,
+        r.is_waiting_list,
+        r.waiting_list_approved_at,
+        r.is_cancelled,
+        COALESCE(r.checked_in, false) AS checked_in,
+        r.checked_in_at,
+        COALESCE(r.band_handed_over, false) AS band_handed_over,
+        r.band_handed_over_at,
+        r.band_handed_over_by,
+        r.poc_name,
+        r.poc_contact,
+        r.created_at
+      FROM camp_registrations r
+      WHERE r.camp_id = $1
+        AND COALESCE(r.is_cancelled, false) = false
+      ORDER BY COALESCE(NULLIF(TRIM(r.voice_name), ''), 'Independent / Other') ASC, r.participant_name ASC`,
+      [campId]
+    );
+
+    return {
+      success: true,
+      camp: campRes.rows[0],
+      registrations: regRes.rows as CampRegistration[],
+    };
+  } catch (error: any) {
+    console.error('getCampRegistrationDeskDataAction error:', error);
+    return { success: false, error: error.message || 'Failed to load registration desk data.' };
+  }
+}
+
+/**
+ * Registration Desk: Bulk or single mark participants as arrived (checked_in) and/or band handed over
+ */
+export async function updateRegistrationDeskStatusAction(params: {
+  campId: string;
+  registrationIds: string[];
+  checkedIn?: boolean;
+  bandHandedOver?: boolean;
+}) {
+  try {
+    await ensureRegistrationDeskSchema();
+    const { user, isSuperAdmin, isHigherAdmin, campAllocations } = await verifyAdminAuth();
+
+    if (!isSuperAdmin && !isHigherAdmin) {
+      const hasPerm = campAllocations.some(
+        (a) =>
+          String(a.camp_id) === String(params.campId) &&
+          ['registration_desk', 'attendance', 'both'].includes(a.permission_type)
+      );
+      if (!hasPerm) {
+        return {
+          success: false,
+          error: 'Forbidden: Registration Desk permission is required for this camp.',
+        };
+      }
+    }
+
+    const cleanIds = Array.from(new Set((params.registrationIds || []).map((id) => String(id).trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: 'Please select at least one participant.' };
+    }
+
+    if (params.checkedIn === undefined && params.bandHandedOver === undefined) {
+      return { success: false, error: 'No status update specified.' };
+    }
+
+    const setClauses: string[] = ['updated_at = NOW()'];
+    const queryParams: any[] = [params.campId, cleanIds];
+    let idx = 3;
+
+    if (params.checkedIn !== undefined) {
+      setClauses.push(`checked_in = $${idx}`);
+      queryParams.push(params.checkedIn);
+      idx++;
+      if (params.checkedIn) {
+        setClauses.push(`checked_in_at = COALESCE(checked_in_at, NOW())`);
+      } else {
+        setClauses.push(`checked_in_at = NULL`);
+      }
+    }
+
+    if (params.bandHandedOver !== undefined) {
+      setClauses.push(`band_handed_over = $${idx}`);
+      queryParams.push(params.bandHandedOver);
+      idx++;
+      if (params.bandHandedOver) {
+        setClauses.push(`band_handed_over_at = COALESCE(band_handed_over_at, NOW())`);
+        setClauses.push(`band_handed_over_by = $${idx}`);
+        queryParams.push(user.id);
+        idx++;
+      } else {
+        setClauses.push(`band_handed_over_at = NULL`);
+        setClauses.push(`band_handed_over_by = NULL`);
+      }
+    }
+
+    const sql = `
+      UPDATE camp_registrations
+      SET ${setClauses.join(', ')}
+      WHERE camp_id = $1
+        AND id = ANY($2::uuid[])
+        AND COALESCE(is_cancelled, false) = false
+      RETURNING id, checked_in, checked_in_at, band_handed_over, band_handed_over_at, band_handed_over_by
+    `;
+
+    const res = await query(sql, queryParams);
+
+    revalidatePath(`/dashboard/camp/registration-desk/${params.campId}`);
+    revalidatePath(`/dashboard/admin/camps/${params.campId}/registrations`);
+
+    return {
+      success: true,
+      updatedCount: res.rows.length,
+      updatedRows: res.rows,
+    };
+  } catch (error: any) {
+    console.error('updateRegistrationDeskStatusAction error:', error);
+    return { success: false, error: error.message || 'Failed to update participant status.' };
   }
 }

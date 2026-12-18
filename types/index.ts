@@ -768,6 +768,9 @@ export interface CampRegistration {
   cancelled_at?: string;
   checked_in?: boolean;
   checked_in_at?: string;
+  band_handed_over?: boolean;
+  band_handed_over_at?: string;
+  band_handed_over_by?: string;
   meals_served?: Record<string, boolean>;
   is_spot_registration?: boolean;
   spot_invited_by?: string;
@@ -789,7 +792,7 @@ export interface CampAdminAllocation {
   id: string;
   user_id: string;
   camp_id: string;
-  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration';
+  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk';
   assigned_by?: string;
   notes?: string;
   created_at?: string;

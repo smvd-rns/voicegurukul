@@ -537,7 +537,18 @@ export async function POST(req: NextRequest) {
     try {
       const targetEmail = (updatedRegistrations[0]?.submitted_by_email || updatedRegistrations[0]?.email || userEmail || '').trim();
       if (targetEmail && camp) {
-        const origin = req.nextUrl?.origin || process.env.NEXT_PUBLIC_APP_URL || 'https://voicegurukul.com';
+        const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host') || '';
+        const forwardedProto = req.headers.get('x-forwarded-proto') || 'https';
+        const requestOrigin =
+          forwardedHost && !forwardedHost.includes('localhost') && !forwardedHost.includes('127.0.0.1')
+            ? `${forwardedProto}://${forwardedHost}`
+            : '';
+        const origin = (
+          process.env.NEXT_PUBLIC_APP_URL ||
+          process.env.NEXT_PUBLIC_SITE_URL ||
+          requestOrigin ||
+          'https://voicegurukul.com'
+        ).replace(/\/$/, '');
         await sendCampDateReductionConfirmationEmail({
           userEmail: targetEmail,
           participantName: updatedRegistrations[0]?.poc_name || updatedRegistrations[0]?.participant_name || 'Devotee',

@@ -335,19 +335,19 @@ export default function VaisnavaCalendarSection({
           onClick={() => setCalendarModalOpen(false)}
         >
           <div
-            className="w-full max-w-5xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden h-[92vh] sm:h-[86vh] sm:max-h-[780px] flex flex-col"
+            className="w-full max-w-5xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden h-[90dvh] max-h-[90dvh] sm:h-[86vh] sm:max-h-[780px] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="bg-gradient-to-r from-teal-900 via-emerald-900 to-teal-950 px-4 py-3 sm:px-5 sm:py-4 text-white shrink-0">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/90">
+            <div className="bg-gradient-to-r from-teal-900 via-emerald-900 to-teal-950 px-3.5 py-3 sm:px-5 sm:py-4 text-white shrink-0">
+              <div className="flex items-center justify-between gap-2 sm:gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/90 truncate">
                     Gaurābda {currentGaurabda} · {currentMasa}
                   </p>
                   <h2 className="text-base sm:text-lg font-black truncate">Vaiṣṇava Calendar</h2>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <div className="hidden sm:flex items-center gap-1.5 bg-white/95 text-slate-800 rounded-xl px-2.5 py-1.5">
                     <Globe className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                     <select
@@ -361,7 +361,7 @@ export default function VaisnavaCalendarSection({
                       ))}
                     </select>
                   </div>
-                  <div className="flex items-center gap-1.5 bg-white/95 text-slate-800 rounded-xl px-2.5 py-1.5 min-w-0">
+                  <div className="hidden sm:flex items-center gap-1.5 bg-white/95 text-slate-800 rounded-xl px-2.5 py-1.5 min-w-0">
                     <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     <select
                       aria-label="Select Location"
@@ -370,7 +370,7 @@ export default function VaisnavaCalendarSection({
                         const found = VAISHNAVA_LOCATIONS.find((l) => l.id === e.target.value);
                         if (found) onSelectLocation(found);
                       }}
-                      className="bg-transparent text-xs font-bold outline-none cursor-pointer max-w-[110px] sm:max-w-[170px] truncate"
+                      className="bg-transparent text-xs font-bold outline-none cursor-pointer max-w-[170px] truncate"
                     >
                       {locationsInTz.map((loc) => (
                         <option key={loc.id} value={loc.id}>{loc.city}, {loc.region}</option>
@@ -380,7 +380,7 @@ export default function VaisnavaCalendarSection({
                   <button
                     type="button"
                     onClick={() => setCalendarModalOpen(false)}
-                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 cursor-pointer"
+                    className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition-colors"
                     aria-label="Close"
                   >
                     <X className="w-4 h-4" />
@@ -388,19 +388,37 @@ export default function VaisnavaCalendarSection({
                 </div>
               </div>
 
-              {/* Mobile timezone row */}
-              <div className="sm:hidden mt-2 flex items-center gap-1.5 bg-white/95 text-slate-800 rounded-xl px-2.5 py-1.5">
-                <Globe className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                <select
-                  aria-label="Select Timezone"
-                  value={selectedLocation.tzOffsetMinutes}
-                  onChange={(e) => handleTimezoneChange(Number(e.target.value))}
-                  className="bg-transparent text-xs font-bold outline-none cursor-pointer w-full truncate"
-                >
-                  {VAISHNAVA_TIMEZONES.map((tz) => (
-                    <option key={tz.offsetMinutes} value={tz.offsetMinutes}>{tz.label}</option>
-                  ))}
-                </select>
+              {/* Mobile location & timezone row */}
+              <div className="sm:hidden mt-2 grid grid-cols-2 gap-1.5">
+                <div className="flex items-center gap-1 bg-white/95 text-slate-800 rounded-xl px-2 py-1.5 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <select
+                    aria-label="Select Location"
+                    value={selectedLocation.id}
+                    onChange={(e) => {
+                      const found = VAISHNAVA_LOCATIONS.find((l) => l.id === e.target.value);
+                      if (found) onSelectLocation(found);
+                    }}
+                    className="bg-transparent text-[11px] font-bold outline-none cursor-pointer w-full min-w-0 truncate"
+                  >
+                    {locationsInTz.map((loc) => (
+                      <option key={loc.id} value={loc.id}>{loc.city}, {loc.region}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1 bg-white/95 text-slate-800 rounded-xl px-2 py-1.5 min-w-0">
+                  <Globe className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <select
+                    aria-label="Select Timezone"
+                    value={selectedLocation.tzOffsetMinutes}
+                    onChange={(e) => handleTimezoneChange(Number(e.target.value))}
+                    className="bg-transparent text-[11px] font-bold outline-none cursor-pointer w-full min-w-0 truncate"
+                  >
+                    {VAISHNAVA_TIMEZONES.map((tz) => (
+                      <option key={tz.offsetMinutes} value={tz.offsetMinutes}>{tz.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
 

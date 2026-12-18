@@ -16,7 +16,7 @@ import {
   ExternalLink, ArrowLeft, Info, Shield, QrCode,
   Users, FileSpreadsheet, Ban, UserCircle, UserPlus,
   Filter, ChevronDown, Save, BookmarkCheck, RotateCcw,
-  MessageCircle, Receipt, Share2
+  MessageCircle, Receipt, Share2, ClipboardCheck
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { Camp, CampMealConfig, CampRegistration, CampCoupon, CampRefundRequest } from '@/types';
@@ -389,25 +389,28 @@ function CampDashboardContent() {
     const canPrasadam = isSuper || isBoth || allRoles.includes('prasadam');
     const canPaymentApprovals = isSuper || isBoth || allRoles.includes('payment_approvals');
     const canSpotRegistration = isSuper || isBoth || allRoles.includes('spot_registration');
+    const canRegistrationDesk = isSuper || isBoth || allRoles.includes('registration_desk') || allRoles.includes('attendance');
 
     if (isBoth) {
       return {
         title: 'Full Camp Coordinator',
         pill: 'Full Coordinator',
         badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
-        desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
+        desc: 'Complete operational management: QR pass scanning, attendee ledger, registration desk, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
         canScan: true,
         canAttendance: true,
         canRefunds: true,
         canPrasadam: true,
         canPaymentApprovals: true,
         canSpotRegistration: true,
+        canRegistrationDesk: true,
       };
     }
 
     if (allRoles.length > 1) {
       const labels: string[] = [];
       if (canAttendance) labels.push('Attendance');
+      if (allRoles.includes('registration_desk') && !canAttendance) labels.push('Reg Desk');
       if (canPaymentApprovals && !labels.includes('Approvals')) labels.push('Approvals');
       if (canPrasadam && !labels.includes('Prasadam')) labels.push('Prasadam');
       if (canRefunds) labels.push('Refunds');
@@ -426,6 +429,7 @@ function CampDashboardContent() {
         canPrasadam,
         canPaymentApprovals,
         canSpotRegistration,
+        canRegistrationDesk,
       };
     }
 
@@ -503,6 +507,21 @@ function CampDashboardContent() {
           canPrasadam: false,
           canPaymentApprovals: false,
           canSpotRegistration: true,
+          canRegistrationDesk: false,
+        };
+      case 'registration_desk':
+        return {
+          title: 'Registration Desk',
+          pill: 'Registration Desk',
+          badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-200',
+          desc: 'View arriving VOICEs & devotees, prasadam 1st/last meal dates, mark arrival check-in, and hand over camp bands.',
+          canScan: false,
+          canAttendance: false,
+          canRefunds: false,
+          canPrasadam: false,
+          canPaymentApprovals: false,
+          canSpotRegistration: false,
+          canRegistrationDesk: true,
         };
       case 'both':
       case 'super_admin':
@@ -511,13 +530,14 @@ function CampDashboardContent() {
           title: 'Full Camp Coordinator',
           pill: 'Full Coordinator',
           badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
-          desc: 'Complete operational management: QR pass scanning, attendee ledger, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
+          desc: 'Complete operational management: QR pass scanning, attendee ledger, registration desk, IDT & ITT payment approvals, kitchen tally, spot registration & refunds.',
           canScan: true,
           canAttendance: true,
           canRefunds: true,
           canPrasadam: true,
           canPaymentApprovals: true,
           canSpotRegistration: true,
+          canRegistrationDesk: true,
         };
     }
   };
@@ -4385,6 +4405,16 @@ return (
                           >
                             <UserPlus className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                             <span className="truncate">Spot Registration</span>
+                          </Link>
+                        )}
+
+                        {meta.canRegistrationDesk && (
+                          <Link
+                            href={`/dashboard/camp/registration-desk/${camp.id}`}
+                            className="py-1.5 sm:py-2 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs flex items-center justify-center gap-1 border border-indigo-300 shadow-2xs transition-all text-center"
+                          >
+                            <ClipboardCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <span className="truncate">Registration Desk</span>
                           </Link>
                         )}
                       </div>

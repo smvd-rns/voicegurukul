@@ -128,7 +128,18 @@ export async function POST(req: NextRequest) {
         byEmail.set(targetEmail, list);
       }
 
-      const origin = req.nextUrl?.origin || process.env.NEXT_PUBLIC_APP_URL || 'https://voicegurukul.com';
+      const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host') || '';
+      const forwardedProto = req.headers.get('x-forwarded-proto') || 'https';
+      const requestOrigin =
+        forwardedHost && !forwardedHost.includes('localhost') && !forwardedHost.includes('127.0.0.1')
+          ? `${forwardedProto}://${forwardedHost}`
+          : '';
+      const origin = (
+        process.env.NEXT_PUBLIC_APP_URL ||
+        process.env.NEXT_PUBLIC_SITE_URL ||
+        requestOrigin ||
+        'https://voicegurukul.com'
+      ).replace(/\/$/, '');
       for (const [targetEmail, regsForEmail] of byEmail.entries()) {
         try {
           const primary = regsForEmail[0];
