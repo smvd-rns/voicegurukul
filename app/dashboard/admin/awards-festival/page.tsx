@@ -46,13 +46,31 @@ const DEFAULT_QUOTA_RULES: QuotaRule[] = [
   { min_inmates: 20, max_inmates: null, max_awards: 6 },
 ];
 
-const AWARD_CARD_BORDERS = [
-  'bg-gradient-to-br from-amber-400/75 via-amber-200/35 to-orange-400/75 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.3)]',
-  'bg-gradient-to-br from-emerald-400/75 via-teal-200/35 to-emerald-500/70 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.28)]',
-  'bg-gradient-to-br from-indigo-400/75 via-sky-200/35 to-indigo-500/70 shadow-[0_8px_24px_-6px_rgba(99,102,241,0.28)]',
-  'bg-gradient-to-br from-rose-400/75 via-pink-200/35 to-rose-500/70 shadow-[0_8px_24px_-6px_rgba(244,63,94,0.28)]',
-  'bg-gradient-to-br from-purple-400/75 via-fuchsia-200/35 to-purple-500/70 shadow-[0_8px_24px_-6px_rgba(168,85,247,0.28)]',
-  'bg-gradient-to-br from-teal-400/75 via-cyan-200/35 to-teal-500/70 shadow-[0_8px_24px_-6px_rgba(20,184,166,0.28)]',
+const AWARD_CARD_THEMES = [
+  {
+    border: 'bg-gradient-to-br from-amber-500/90 via-amber-300/65 to-orange-500/90 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.35)]',
+    mat: 'bg-gradient-to-br from-amber-200/75 via-amber-100/70 to-orange-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-emerald-500/90 via-teal-300/65 to-emerald-600/85 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.32)]',
+    mat: 'bg-gradient-to-br from-emerald-200/75 via-teal-100/70 to-emerald-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-indigo-500/90 via-sky-300/65 to-indigo-600/85 shadow-[0_8px_24px_-6px_rgba(99,102,241,0.32)]',
+    mat: 'bg-gradient-to-br from-indigo-200/75 via-sky-100/70 to-indigo-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-rose-500/90 via-pink-300/65 to-rose-600/85 shadow-[0_8px_24px_-6px_rgba(244,63,94,0.32)]',
+    mat: 'bg-gradient-to-br from-rose-200/75 via-pink-100/70 to-rose-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-purple-500/90 via-fuchsia-300/65 to-purple-600/85 shadow-[0_8px_24px_-6px_rgba(168,85,247,0.32)]',
+    mat: 'bg-gradient-to-br from-purple-200/75 via-fuchsia-100/70 to-purple-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-teal-500/90 via-cyan-300/65 to-teal-600/85 shadow-[0_8px_24px_-6px_rgba(20,184,166,0.32)]',
+    mat: 'bg-gradient-to-br from-teal-200/75 via-cyan-100/70 to-teal-200/75',
+  },
 ];
 
 export default function AdminAwardsFestivalPage() {
@@ -883,38 +901,42 @@ export default function AdminAwardsFestivalPage() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                      {festivalDetail.awards.map((award: any, idx: number) => (
+                      {festivalDetail.awards.map((award: any, idx: number) => {
+                        const theme = AWARD_CARD_THEMES[idx % AWARD_CARD_THEMES.length];
+                        return (
                         <div
                           key={award.id}
-                          className={`rounded-2xl p-[3px] flex ${AWARD_CARD_BORDERS[idx % AWARD_CARD_BORDERS.length]}`}
+                          className={`rounded-2xl p-[3px] flex ${theme.border}`}
                         >
                         <div className="rounded-[13px] bg-white overflow-hidden flex flex-col w-full">
-                          <div
-                            className={`relative flex items-center justify-center overflow-hidden ${
-                              award.photo_url
-                                ? award.image_aspect === '9:16'
-                                  ? 'aspect-[9/16] w-full'
-                                  : 'aspect-video w-full'
-                                : 'h-44 bg-slate-950/5'
-                            }`}
-                          >
-                            {award.photo_url ? (
-                              <DrivePhoto
-                                url={award.photo_url}
-                                driveId={award.photo_drive_id}
-                                alt={award.name}
-                                size={1200}
-                                className="w-full h-full object-cover block"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center opacity-40">
-                                <ImageIcon className="w-10 h-10" />
-                              </div>
-                            )}
-                            <span className="absolute bottom-3 left-3 px-3 py-1 rounded-full bg-black/75 text-amber-300 font-black text-xs flex items-center gap-1">
-                              <IndianRupee className="w-3 h-3" />
-                              {Number(award.amount || 0).toLocaleString('en-IN')} Gift Budget
-                            </span>
+                          <div className={`p-2 sm:p-2.5 ${theme.mat}`}>
+                            <div
+                              className={`relative flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs ${
+                                award.photo_url
+                                  ? award.image_aspect === '9:16'
+                                    ? 'aspect-[9/16] w-full'
+                                    : 'aspect-video w-full'
+                                  : 'h-44 bg-slate-950/5'
+                              }`}
+                            >
+                              {award.photo_url ? (
+                                <DrivePhoto
+                                  url={award.photo_url}
+                                  driveId={award.photo_drive_id}
+                                  alt={award.name}
+                                  size={1200}
+                                  className="w-full h-full object-cover block"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center opacity-40">
+                                  <ImageIcon className="w-10 h-10" />
+                                </div>
+                              )}
+                              <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/75 text-amber-300 font-black text-xs flex items-center gap-1">
+                                <IndianRupee className="w-3 h-3" />
+                                {Number(award.amount || 0).toLocaleString('en-IN')} Gift Budget
+                              </span>
+                            </div>
                           </div>
                           <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                             <div className="space-y-2">
@@ -956,7 +978,8 @@ export default function AdminAwardsFestivalPage() {
                           </div>
                         </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

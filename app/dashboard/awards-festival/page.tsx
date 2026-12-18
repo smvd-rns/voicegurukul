@@ -32,13 +32,31 @@ import DrivePhoto from '@/components/awards-festival/DrivePhoto';
 import FormattedText from '@/components/awards-festival/FormattedText';
 import ConfirmActionModal from '@/components/awards-festival/ConfirmActionModal';
 
-const AWARD_CARD_BORDERS = [
-  'bg-gradient-to-br from-amber-400/75 via-amber-200/35 to-orange-400/75 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.3)]',
-  'bg-gradient-to-br from-emerald-400/75 via-teal-200/35 to-emerald-500/70 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.28)]',
-  'bg-gradient-to-br from-indigo-400/75 via-sky-200/35 to-indigo-500/70 shadow-[0_8px_24px_-6px_rgba(99,102,241,0.28)]',
-  'bg-gradient-to-br from-rose-400/75 via-pink-200/35 to-rose-500/70 shadow-[0_8px_24px_-6px_rgba(244,63,94,0.28)]',
-  'bg-gradient-to-br from-purple-400/75 via-fuchsia-200/35 to-purple-500/70 shadow-[0_8px_24px_-6px_rgba(168,85,247,0.28)]',
-  'bg-gradient-to-br from-teal-400/75 via-cyan-200/35 to-teal-500/70 shadow-[0_8px_24px_-6px_rgba(20,184,166,0.28)]',
+const AWARD_CARD_THEMES = [
+  {
+    border: 'bg-gradient-to-br from-amber-500/90 via-amber-300/65 to-orange-500/90 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.35)]',
+    mat: 'bg-gradient-to-br from-amber-200/75 via-amber-100/70 to-orange-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-emerald-500/90 via-teal-300/65 to-emerald-600/85 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.32)]',
+    mat: 'bg-gradient-to-br from-emerald-200/75 via-teal-100/70 to-emerald-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-indigo-500/90 via-sky-300/65 to-indigo-600/85 shadow-[0_8px_24px_-6px_rgba(99,102,241,0.32)]',
+    mat: 'bg-gradient-to-br from-indigo-200/75 via-sky-100/70 to-indigo-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-rose-500/90 via-pink-300/65 to-rose-600/85 shadow-[0_8px_24px_-6px_rgba(244,63,94,0.32)]',
+    mat: 'bg-gradient-to-br from-rose-200/75 via-pink-100/70 to-rose-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-purple-500/90 via-fuchsia-300/65 to-purple-600/85 shadow-[0_8px_24px_-6px_rgba(168,85,247,0.32)]',
+    mat: 'bg-gradient-to-br from-purple-200/75 via-fuchsia-100/70 to-purple-200/75',
+  },
+  {
+    border: 'bg-gradient-to-br from-teal-500/90 via-cyan-300/65 to-teal-600/85 shadow-[0_8px_24px_-6px_rgba(20,184,166,0.32)]',
+    mat: 'bg-gradient-to-br from-teal-200/75 via-cyan-100/70 to-teal-200/75',
+  },
 ];
 
 export default function AwardsFestivalPage() {
@@ -48,6 +66,8 @@ export default function AwardsFestivalPage() {
   const [festivals, setFestivals] = useState<any[]>([]);
   const [selectedFestivalId, setSelectedFestivalId] = useState<string | null>(null);
   const [selectedCenterName, setSelectedCenterName] = useState<string>('');
+  const [catalogFilter, setCatalogFilter] = useState<'all' | 'selected' | 'unselected'>('all');
+  const [catalogSearch, setCatalogSearch] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<any>(null);
   const [viewMode, setViewMode] = useState<'center' | 'live'>('center');
@@ -1114,59 +1134,126 @@ export default function AwardsFestivalPage() {
                   })()
                   ) : (
                   /* Available Awards Catalog (Default Home View) */
+                  (() => {
+                    const selectedAwardIds = new Set(centerNominations.map((n: any) => n.award_id));
+                    const selectedAwardsCount = awards.filter((a: any) => selectedAwardIds.has(a.id)).length;
+                    const unselectedAwardsCount = awards.length - selectedAwardsCount;
+                    const filteredAwards = awards.filter((award: any) => {
+                      const isSel = selectedAwardIds.has(award.id);
+                      if (catalogFilter === 'selected' && !isSel) return false;
+                      if (catalogFilter === 'unselected' && isSel) return false;
+                      if (catalogSearch.trim()) {
+                        const q = catalogSearch.trim().toLowerCase();
+                        const match =
+                          award.name?.toLowerCase().includes(q) ||
+                          award.short_description?.toLowerCase().includes(q) ||
+                          award.qualification_criteria?.toLowerCase().includes(q);
+                        if (!match) return false;
+                      }
+                      return true;
+                    });
+
+                    return (
                   <div className="space-y-3">
+                    {awards.length > 0 && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/80 border border-slate-200 rounded-2xl p-2 sm:p-2.5 shadow-2xs">
+                        <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-100 border border-slate-200 overflow-x-auto">
+                          {(
+                            [
+                              { key: 'all', label: `All (${awards.length})` },
+                              { key: 'selected', label: `Selected (${selectedAwardsCount})` },
+                              { key: 'unselected', label: `Available (${unselectedAwardsCount})` },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => setCatalogFilter(item.key)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap transition ${
+                                catalogFilter === item.key
+                                  ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="relative sm:w-56">
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={catalogSearch}
+                            onChange={(e) => setCatalogSearch(e.target.value)}
+                            placeholder="Search award..."
+                            className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs bg-slate-50 text-slate-900 placeholder:text-slate-400 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                      {awards.map((award: any, idx: number) => {
+                      {filteredAwards.map((award: any, idx: number) => {
                         const assignedNominations = centerNominations.filter(
                           (n: any) => n.award_id === award.id
                         );
                         const assignedCount = assignedNominations.length;
                         const awardLocked =
                           !activeFestival.allow_multiple_users_per_award && assignedCount > 0;
-                        const disabled = quotaReached || awardLocked;
-                        const borderAccent = AWARD_CARD_BORDERS[idx % AWARD_CARD_BORDERS.length];
+                        const theme = AWARD_CARD_THEMES[idx % AWARD_CARD_THEMES.length];
+                        const firstWinner = assignedNominations[0];
+                        const firstWinnerName =
+                          firstWinner?.nominee_initiated_name || firstWinner?.nominee_name || '';
 
                         return (
                           <button
                             key={award.id}
                             type="button"
                             onClick={() => setInspectingAward(award)}
-                            className={`text-left rounded-xl sm:rounded-2xl p-[3px] transition duration-300 hover:-translate-y-0.5 hover:shadow-xl group ${borderAccent}`}
+                            className={`text-left rounded-xl sm:rounded-2xl p-[3px] transition duration-300 hover:-translate-y-0.5 hover:shadow-xl group ${theme.border}`}
                           >
                             <div className="rounded-[10px] sm:rounded-[13px] bg-white overflow-hidden flex flex-col h-full w-full">
-                            <div
-                              className={`relative w-full flex items-center justify-center overflow-hidden ${
-                                award.photo_url
-                                  ? award.image_aspect === '9:16'
-                                    ? 'aspect-[9/16]'
-                                    : 'aspect-video'
-                                  : 'h-36 sm:h-44 bg-slate-950/5'
-                              }`}
-                            >
-                              {award.photo_url ? (
-                                <DrivePhoto
-                                  url={award.photo_url}
-                                  driveId={award.photo_drive_id}
-                                  alt={award.name}
-                                  size={1200}
-                                  className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center opacity-40">
-                                  <ImageIcon className="w-8 h-8 sm:w-10 sm:h-10" />
-                                </div>
-                              )}
-                              {assignedCount > 0 && (
-                                <span className="absolute top-2 right-2 sm:top-3 sm:right-3 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-emerald-500 text-white font-bold text-[9px] sm:text-[10px] uppercase shadow">
-                                  {assignedCount} Selected
-                                </span>
-                              )}
+                            <div className={`p-2 sm:p-2.5 ${theme.mat}`}>
+                              <div
+                                className={`relative w-full flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs ${
+                                  award.photo_url
+                                    ? award.image_aspect === '9:16'
+                                      ? 'aspect-[9/16]'
+                                      : 'aspect-video'
+                                    : 'h-36 sm:h-44 bg-slate-950/5'
+                                }`}
+                              >
+                                {award.photo_url ? (
+                                  <DrivePhoto
+                                    url={award.photo_url}
+                                    driveId={award.photo_drive_id}
+                                    alt={award.name}
+                                    size={1200}
+                                    className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center opacity-40">
+                                    <ImageIcon className="w-8 h-8 sm:w-10 sm:h-10" />
+                                  </div>
+                                )}
+                                {assignedCount > 0 && (
+                                  <span className="absolute top-2 right-2 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-emerald-500 text-white font-bold text-[9px] sm:text-[10px] uppercase shadow">
+                                    {assignedCount} Selected
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
-                            <div className="p-2.5 sm:p-3.5 w-full flex flex-col gap-1 bg-white">
+                            <div className="px-2.5 pb-2.5 pt-1 sm:px-3.5 sm:pb-3.5 sm:pt-1.5 w-full flex flex-col gap-1 bg-white">
                               <h4 className="font-black text-xs sm:text-sm text-slate-900 leading-snug">
                                 {award.name}
                               </h4>
+                              {firstWinnerName && (
+                                <p className="text-[10px] sm:text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-1.5 py-0.5 truncate">
+                                  ✓ {firstWinnerName}
+                                  {assignedCount > 1 ? ` +${assignedCount - 1}` : ''}
+                                </p>
+                              )}
                               <p className="text-[10px] sm:text-xs font-bold text-blue-600 group-hover:text-blue-700">
                                 {awardLocked
                                   ? 'View details • Selected'
@@ -1181,6 +1268,8 @@ export default function AwardsFestivalPage() {
                       })}
                     </div>
                   </div>
+                    );
+                  })()
                   )}
                 </div>
               ) : null}
