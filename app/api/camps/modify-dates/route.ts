@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies, getAuthUserFromRequest } from '@/lib/supabase/admin';
-import { computeCampDateChangeCost, ensureCampExtensionSchema } from '@/lib/camps/extension';
+import { canUserModifyRegistration, computeCampDateChangeCost, ensureCampExtensionSchema } from '@/lib/camps/extension';
+import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
 import { buildMealMatrix } from '@/lib/camp-cost';
 import { sendCampDateReductionConfirmationEmail } from '@/lib/utils/email';
 
@@ -38,9 +39,11 @@ export async function POST(req: NextRequest) {
     const userEmail = (dbUser.email || authUser.email || '').trim().toLowerCase();
     const userPhone = String(dbUser.phone || '').replace(/\D/g, '').slice(-10);
     const rawRole = dbUser.role;
+    const roles = (Array.isArray(rawRole) ? rawRole : [rawRole]).map(Number).filter((r: number) => !isNaN(r));
     const isSuperAdmin = Array.isArray(rawRole)
       ? rawRole.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin')
       : Number(rawRole) === 8 || String(rawRole).toLowerCase() === 'super_admin';
+    const managerLoc = await getManagerAssignedLocations(authUser.id, roles);
 
     const body = await req.json();
     const {
@@ -164,18 +167,16 @@ export async function POST(req: NextRequest) {
       for (const item of requestedItems) {
         const reg = regMap.get(item.registrationId);
 
-        const regEmail = (reg.email || '').trim().toLowerCase();
-        const regSubEmail = (reg.submitted_by_email || '').trim().toLowerCase();
-        const regWhatsapp = String(reg.whatsapp || '').replace(/\D/g, '').slice(-10);
-        const regPocContact = String(reg.poc_contact || '').replace(/\D/g, '').slice(-10);
+        const isAuthorized = canUserModifyRegistration({
+          reg,
+          userId: authUser.id,
+          userEmail,
+          userPhone,
+          isSuperAdmin,
+          managerLoc,
+        });
 
-        const isOwner =
-          isSuperAdmin ||
-          (reg.submitted_by_user_id && reg.submitted_by_user_id === authUser.id) ||
-          (userEmail && (regEmail === userEmail || regSubEmail === userEmail)) ||
-          (userPhone && (regWhatsapp === userPhone || regPocContact === userPhone));
-
-        if (!isOwner) {
+        if (!isAuthorized) {
           await client.query('ROLLBACK');
           return NextResponse.json(
             { success: false, error: `You are not authorized to modify registration for ${reg.participant_name}.` },

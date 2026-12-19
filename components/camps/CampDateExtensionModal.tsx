@@ -104,6 +104,8 @@ export default function CampDateExtensionModal({
       id: registration.camp_id,
       title: registration.camp_title || 'Camp',
       slug: registration.camp_slug || '',
+      start_date: registration.camp_start_date,
+      end_date: registration.camp_end_date,
       meal_pricing: mealPricing,
       accommodation_pricing: registration.camp_accommodation_pricing || {
         regular_daily: 120,
@@ -112,6 +114,7 @@ export default function CampDateExtensionModal({
       },
       special_waivers: registration.camp_special_waivers || {},
       payment_config: registration.camp_payment_config || {},
+      refund_config: registration.camp_refund_config,
     } as Camp;
   }, [registration, mealPricing]);
 

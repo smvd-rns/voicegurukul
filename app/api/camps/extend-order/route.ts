@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
 import { getAuthUserFromCookies, getAuthUserFromRequest } from '@/lib/supabase/admin';
-import { computeCampExtensionCost, ensureCampExtensionSchema } from '@/lib/camps/extension';
+import { canUserModifyRegistration, computeCampExtensionCost, ensureCampExtensionSchema } from '@/lib/camps/extension';
+import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,9 +22,11 @@ export async function POST(req: NextRequest) {
     const userEmail = (dbUser.email || authUser.email || '').trim().toLowerCase();
     const userPhone = String(dbUser.phone || '').replace(/\D/g, '').slice(-10);
     const rawRole = dbUser.role;
+    const roles = (Array.isArray(rawRole) ? rawRole : [rawRole]).map(Number).filter((r: number) => !isNaN(r));
     const isSuperAdmin = Array.isArray(rawRole)
       ? rawRole.some((r: any) => Number(r) === 8 || String(r).toLowerCase() === 'super_admin')
       : Number(rawRole) === 8 || String(rawRole).toLowerCase() === 'super_admin';
+    const managerLoc = await getManagerAssignedLocations(authUser.id, roles);
 
     const body = await req.json();
     const {
@@ -108,19 +111,17 @@ export async function POST(req: NextRequest) {
     }
 
     for (const reg of regRes.rows) {
-      // Ownership check: owner/submitter/POC or Super Admin
-      const regEmail = (reg.email || '').trim().toLowerCase();
-      const regSubEmail = (reg.submitted_by_email || '').trim().toLowerCase();
-      const regWhatsapp = String(reg.whatsapp || '').replace(/\D/g, '').slice(-10);
-      const regPocContact = String(reg.poc_contact || '').replace(/\D/g, '').slice(-10);
+      // Ownership check: owner/submitter/POC, assigned center/temple manager (OC), or Super Admin
+      const isAuthorized = canUserModifyRegistration({
+        reg,
+        userId: authUser.id,
+        userEmail,
+        userPhone,
+        isSuperAdmin,
+        managerLoc,
+      });
 
-      const isOwner =
-        isSuperAdmin ||
-        (reg.submitted_by_user_id && reg.submitted_by_user_id === authUser.id) ||
-        (userEmail && (regEmail === userEmail || regSubEmail === userEmail)) ||
-        (userPhone && (regWhatsapp === userPhone || regPocContact === userPhone));
-
-      if (!isOwner) {
+      if (!isAuthorized) {
         return NextResponse.json(
           { success: false, error: `You are not authorized to modify registration for ${reg.participant_name}.` },
           { status: 403 }

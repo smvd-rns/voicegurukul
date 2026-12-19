@@ -2,6 +2,50 @@ import { query } from '@/lib/db';
 export { computeCampExtensionCost, computeCampDateChangeCost } from '@/lib/camps/extension-cost';
 export type { ExtensionCostBreakdown, DateChangeCostBreakdown } from '@/lib/camps/extension-cost';
 
+export function canUserModifyRegistration(params: {
+  reg: any;
+  userId: string;
+  userEmail: string;
+  userPhone: string;
+  isSuperAdmin: boolean;
+  managerLoc?: {
+    isManager: boolean;
+    isSuperAdmin?: boolean;
+    assignedTempleNames: string[];
+    assignedCenterNames: string[];
+  };
+}): boolean {
+  const { reg, userId, userEmail, userPhone, isSuperAdmin, managerLoc } = params;
+  if (isSuperAdmin || managerLoc?.isSuperAdmin) return true;
+
+  const regEmail = (reg.email || '').trim().toLowerCase();
+  const regSubEmail = (reg.submitted_by_email || '').trim().toLowerCase();
+  const regWhatsapp = String(reg.whatsapp || '').replace(/\D/g, '').slice(-10);
+  const regPocContact = String(reg.poc_contact || '').replace(/\D/g, '').slice(-10);
+
+  const isOwner =
+    (reg.submitted_by_user_id && reg.submitted_by_user_id === userId) ||
+    (userEmail && (regEmail === userEmail || regSubEmail === userEmail)) ||
+    (userPhone && (regWhatsapp === userPhone || regPocContact === userPhone));
+
+  if (isOwner) return true;
+
+  if (managerLoc?.isManager) {
+    const lowerTemples = managerLoc.assignedTempleNames.map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const lowerCenters = managerLoc.assignedCenterNames.map((c) => c.trim().toLowerCase()).filter(Boolean);
+    const pt = (reg.parent_temple || '').trim().toLowerCase();
+    const ct = (reg.current_temple || '').trim().toLowerCase();
+    const vn = (reg.voice_name || '').trim().toLowerCase();
+    const cc = (reg.current_center || '').trim().toLowerCase();
+
+    const inAssignedTemple = lowerTemples.some((t) => pt === t || ct === t);
+    const inAssignedCenter = lowerCenters.some((c) => vn === c || cc === c);
+    if (inAssignedTemple || inAssignedCenter) return true;
+  }
+
+  return false;
+}
+
 export async function ensureCampExtensionSchema() {
   try {
     await query(`
