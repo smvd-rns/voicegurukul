@@ -164,6 +164,15 @@ export default function CampDateExtensionModal({
         : 0;
     const totalPayable = totalExtraBase + totalSurcharge;
     const totalRefund = perRegBreakdowns.reduce((s, x) => s + x.breakdown.refundAmount, 0);
+    const totalReductionBase = perRegBreakdowns.reduce((s, x) => s + x.breakdown.reductionBaseAmount, 0);
+    const totalPolicyDeduction = perRegBreakdowns.reduce((s, x) => s + x.breakdown.policyDeductionAmount, 0);
+    const distinctTiers = new Set(perRegBreakdowns.map((x) => x.breakdown.refundTierLabel));
+    const refundTierLabel =
+      distinctTiers.size > 1
+        ? 'Mixed Policy (Per Sub-Camp)'
+        : perRegBreakdowns[0]?.breakdown.refundTierLabel || '';
+    const refundPercent =
+      distinctTiers.size === 1 ? (perRegBreakdowns[0]?.breakdown.refundPercent ?? 100) : null;
     const totalDeltaBase = perRegBreakdowns.reduce((s, x) => s + x.breakdown.deltaBase, 0);
 
     const hasDateChange = perRegBreakdowns.some(
@@ -193,6 +202,10 @@ export default function CampDateExtensionModal({
       totalSurcharge,
       totalPayable,
       totalRefund,
+      totalReductionBase,
+      totalPolicyDeduction,
+      refundTierLabel,
+      refundPercent,
       totalDeltaBase,
       sampleNewCost,
       count: perRegBreakdowns.length,
@@ -638,10 +651,36 @@ export default function CampDateExtensionModal({
                 )}
 
                 {isReduction && (
-                  <div className="flex justify-between text-sm font-black text-amber-900 pt-1.5 border-t border-amber-300">
-                    <span>Refund Difference (To Accounts)</span>
-                    <span>₹{aggregate.totalRefund.toLocaleString('en-IN')}</span>
-                  </div>
+                  <>
+                    <div className="flex justify-between text-slate-700 pt-1 border-t border-amber-200/70">
+                      <span>Price Reduction Difference</span>
+                      <span className="font-bold text-slate-900">
+                        ₹{aggregate.totalReductionBase.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    {aggregate.totalPolicyDeduction > 0 && (
+                      <div className="flex justify-between text-rose-700">
+                        <span>
+                          Cancellation Policy Deduction
+                          {aggregate.refundPercent !== null ? ` (${100 - aggregate.refundPercent}% / ${aggregate.refundTierLabel})` : ` (${aggregate.refundTierLabel})`}
+                        </span>
+                        <span className="font-bold">
+                          -₹{aggregate.totalPolicyDeduction.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-sm font-black text-amber-900 pt-1.5 border-t border-amber-300">
+                      <span>
+                        Refundable Amount ({aggregate.refundPercent !== null ? `${aggregate.refundPercent}%` : 'Policy Applied'})
+                      </span>
+                      <span>₹{aggregate.totalRefund.toLocaleString('en-IN')}</span>
+                    </div>
+                    {aggregate.totalRefund === 0 && aggregate.refundTierLabel && (
+                      <p className="text-[10.5px] text-amber-800 font-medium">
+                        Policy: {aggregate.refundTierLabel}. Dates will still update with ₹0 refund.
+                      </p>
+                    )}
+                  </>
                 )}
 
                 {aggregate.direction === 'same' && aggregate.hasDateChange && (

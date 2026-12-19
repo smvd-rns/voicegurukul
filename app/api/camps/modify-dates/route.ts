@@ -350,11 +350,19 @@ export async function POST(req: NextRequest) {
 
       if (totalRefundAmount > 0) {
         const totalBaseReductionRefund = calculatedItems.reduce((s, c) => s + c.breakdown.refundAmount, 0);
-        const totalOriginalMeals = calculatedItems.reduce((s, c) => s + Number(c.reg.meal_cost || 0), 0);
-        const totalNewMeals = calculatedItems.reduce((s, c) => s + Number(c.breakdown.newCost.mealCost || 0), 0);
-        const totalOriginalAcc = calculatedItems.reduce((s, c) => s + Number(c.reg.acc_cost || 0) + Number(c.reg.ac_cost || 0), 0);
-        const totalNewAcc = calculatedItems.reduce((s, c) => s + Number(c.breakdown.newCost.accCost || 0) + Number(c.breakdown.newCost.acCost || 0), 0);
+        const totalBaseFeeRefund = calculatedItems.reduce((s, c) => s + c.breakdown.baseRefund, 0);
+        const totalMealRefund = calculatedItems.reduce((s, c) => s + c.breakdown.mealRefund, 0);
+        const totalAccRefund = calculatedItems.reduce((s, c) => s + c.breakdown.accRefund, 0);
+        const totalPolicyDeduction = calculatedItems.reduce((s, c) => s + c.breakdown.policyDeductionAmount, 0);
         const totalLateFee = calculatedItems.reduce((s, c) => s + c.breakdown.originalLateFee, 0);
+
+        const distinctTiers = new Set(calculatedItems.map((c) => c.breakdown.refundTierLabel));
+        const summaryTierLabel =
+          distinctTiers.size > 1
+            ? 'Mixed Policy (Per Sub-Camp)'
+            : calculatedItems[0].breakdown.refundTierLabel;
+        const summaryRefundPercent =
+          distinctTiers.size === 1 ? calculatedItems[0].breakdown.refundPercent : 100;
 
         const cancelledRegistrationsSummary = calculatedItems.map(({ reg, breakdown, prevLabel, newLabel }) => {
           const oldPaidItem = breakdown.actualPaid;
@@ -371,15 +379,19 @@ export async function POST(req: NextRequest) {
             meal_cost: Number(reg.meal_cost || 0),
             acc_cost: Number(reg.acc_cost || 0) + Number(reg.ac_cost || 0),
             late_fee: breakdown.originalLateFee,
+            base_refund: breakdown.baseRefund,
+            meal_refund: breakdown.mealRefund,
+            acc_refund: breakdown.accRefund,
             refund_amount: breakdown.refundAmount,
-            refund_percent: 100,
-            policy_mode: 'PRE_CAMP',
-            tier_label: 'Date Reduction (Super Admin Approved)',
+            refund_percent: breakdown.refundPercent,
+            policy_mode: breakdown.refundPolicyMode,
+            tier_label: breakdown.refundTierLabel,
+            policy_deduction: breakdown.policyDeductionAmount,
             previous_dates: prevLabel,
             new_dates: newLabel,
             voice_name: reg.voice_name || null,
             parent_temple: reg.parent_temple || null,
-            notes: `Date Reduction: ${prevLabel} → ${newLabel} | Paid ₹${oldPaidItem} → New ₹${newNetItem} | Refund Diff: ₹${breakdown.refundAmount}`,
+            notes: `Date Reduction: ${prevLabel} → ${newLabel} | Paid ₹${oldPaidItem} → New ₹${newNetItem} | ${breakdown.refundPercent}% (${breakdown.refundTierLabel}) | Refund: ₹${breakdown.refundAmount}`,
           };
         });
 
@@ -387,7 +399,8 @@ export async function POST(req: NextRequest) {
           `Date Reduction (${calculatedItems.length} pass${calculatedItems.length > 1 ? 'es' : ''}): ` +
           `${summaryPrevDates} → ${summaryNewDates} | ` +
           `Paid: ₹${totalOldPaid.toLocaleString('en-IN')} → New Price: ₹${totalNewPrice.toLocaleString('en-IN')} | ` +
-          `Refund Diff: ₹${totalRefundAmount.toLocaleString('en-IN')}` +
+          `Policy: ${summaryTierLabel} | ` +
+          `Refund: ₹${totalRefundAmount.toLocaleString('en-IN')}` +
           (cleanUserReason ? ` | Reason: ${cleanUserReason}` : '');
 
         const modifiedByRole = isSuperAdmin ? 'Super Admin' : 'Devotee / POC';
@@ -396,12 +409,13 @@ export async function POST(req: NextRequest) {
           old_total_cost: totalOldPaid,
           new_total_cost: totalNewPrice,
           refund_difference: totalRefundAmount,
-          base_fee_refund: 0,
-          meal_refund: Math.max(0, totalOriginalMeals - totalNewMeals),
-          acc_refund: Math.max(0, totalOriginalAcc - totalNewAcc),
+          base_fee_refund: totalBaseFeeRefund,
+          meal_refund: totalMealRefund,
+          acc_refund: totalAccRefund,
           late_fee: totalLateFee,
-          tier_label: 'Date Reduction (Super Admin Approved)',
-          base_refund_percent: 100,
+          tier_label: summaryTierLabel,
+          base_refund_percent: summaryRefundPercent,
+          policy_deduction_amount: totalPolicyDeduction,
           non_refundable_fee: totalLateFee,
           cancelled_by_user_id: authUser.id,
           cancelled_by_name: dbUser.name || primaryReg.poc_name || primaryReg.participant_name || null,

@@ -53,7 +53,7 @@ export function addDaysIso(isoDate: string, days: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
-function extractIsoDate(raw?: string | null): string | null {
+export function extractIsoDate(raw?: string | null): string | null {
   if (!raw) return null;
   const trimmed = String(raw).trim();
   const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
@@ -65,7 +65,7 @@ function extractIsoDate(raw?: string | null): string | null {
   return null;
 }
 
-function resolveMealDayIso(
+export function resolveMealDayIso(
   day: CampMealConfig,
   dayIndex: number,
   campStartIso: string | null
@@ -90,7 +90,7 @@ function resolveMealDayIso(
   return addDaysIso(campStartIso, dayIndex);
 }
 
-function resolveDateKeyToIso(
+export function resolveDateKeyToIso(
   key: string | undefined | null,
   mealPricing: CampMealConfig[],
   campStartIso: string | null
@@ -118,9 +118,12 @@ function normMealType(t: string): 'Breakfast' | 'Lunch' | 'Dinner' {
   return 'Dinner';
 }
 
-function computeDuringCampEligibleCosts(
+export function computeDuringCampEligibleCosts(
   camp: Camp,
-  reg: CampRegistration,
+  reg: Pick<
+    CampRegistration,
+    'first_meal_date' | 'first_meal_type' | 'last_meal_date' | 'last_meal_type' | 'meal_cost' | 'acc_cost' | 'ac_cost'
+  >,
   eligibleStartIso: string,
   eligibleEndIso: string,
   campStartIso: string | null
@@ -241,22 +244,12 @@ function computeDuringCampEligibleCosts(
 }
 
 /**
- * Calculates cancellation refunds for one or more registrations, supporting:
- * 1) Pre-camp date-tier rules (`refund_policy_rules`)
- * 2) During-camp per-sub-camp rules (`enable_during_camp_rule`, 0% on lockout days + base fee, configurable % on remaining booked days)
+ * Resolves the pre-camp refund percentage and tier label for a given date.
  */
-export function calculateCampRefundForRegistrations(
-  camp: Camp,
-  regs: CampRegistration[],
+export function resolvePreCampRefundTier(
+  refundConfig: CampRefundConfig,
   todayStr: string = getIstDateStr()
-): CampRefundCalculationResult {
-  const refundConfig: CampRefundConfig = camp.refund_config || {
-    enable_refunds: true,
-    refund_policy_rules: [],
-    refund_meals: true,
-    refund_accommodation: true,
-  };
-
+): { preCampPercent: number; preCampTierLabel: string } {
   const rules = refundConfig.refund_policy_rules || [];
   const sortedRules = [...rules].sort((a, b) => {
     if (!a.cutoff_date) return 1;
@@ -273,6 +266,60 @@ export function calculateCampRefundForRegistrations(
   const preCampTierLabel = matchedTier
     ? matchedTier.label
     : `Standard Policy (${preCampPercent}% Refund)`;
+
+  return { preCampPercent, preCampTierLabel };
+}
+
+/**
+ * Resolves main camp and optional sub-camp start/end ISO dates.
+ */
+export function resolveSubCampDateRange(
+  camp: Camp,
+  campTrack?: string | null
+): { campStartIso: string | null; campEndIso: string | null; subStartIso: string | null; subEndIso: string | null } {
+  const mealPricing = camp.meal_pricing || [];
+  const campStartIso =
+    extractIsoDate(camp.start_date) ||
+    (mealPricing.length > 0 ? resolveMealDayIso(mealPricing[0], 0, null) : null);
+  const campEndIso =
+    extractIsoDate(camp.end_date) ||
+    (mealPricing.length > 0
+      ? resolveMealDayIso(mealPricing[mealPricing.length - 1], mealPricing.length - 1, campStartIso)
+      : null);
+
+  const selectedTrack = (campTrack || '').trim().toLowerCase();
+  const trackFeeCfg = selectedTrack
+    ? camp.special_waivers?.track_fees?.find(
+        (t) => (t.track || '').trim().toLowerCase() === selectedTrack
+      )
+    : undefined;
+
+  const subStartIso =
+    resolveDateKeyToIso(trackFeeCfg?.start_date, mealPricing, campStartIso) || campStartIso;
+  const subEndIso =
+    resolveDateKeyToIso(trackFeeCfg?.end_date, mealPricing, campStartIso) || campEndIso;
+
+  return { campStartIso, campEndIso, subStartIso, subEndIso };
+}
+
+/**
+ * Calculates cancellation refunds for one or more registrations, supporting:
+ * 1) Pre-camp date-tier rules (`refund_policy_rules`)
+ * 2) During-camp per-sub-camp rules (`enable_during_camp_rule`, 0% on lockout days + base fee, configurable % on remaining booked days)
+ */
+export function calculateCampRefundForRegistrations(
+  camp: Camp,
+  regs: CampRegistration[],
+  todayStr: string = getIstDateStr()
+): CampRefundCalculationResult {
+  const refundConfig: CampRefundConfig = camp.refund_config || {
+    enable_refunds: true,
+    refund_policy_rules: [],
+    refund_meals: true,
+    refund_accommodation: true,
+  };
+
+  const { preCampPercent, preCampTierLabel } = resolvePreCampRefundTier(refundConfig, todayStr);
 
   const mealPricing = camp.meal_pricing || [];
   const campStartIso =
