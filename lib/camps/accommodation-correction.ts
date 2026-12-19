@@ -23,6 +23,8 @@ export async function ensureAccommodationCorrectionSchema() {
         ADD COLUMN IF NOT EXISTS upgrade_deduction_source TEXT,
         ADD COLUMN IF NOT EXISTS upgrade_verified_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS upgrade_verified_by TEXT,
+        ADD COLUMN IF NOT EXISTS verification_remarks TEXT,
+        ADD COLUMN IF NOT EXISTS upgrade_verification_remarks TEXT,
         ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT,
         ADD COLUMN IF NOT EXISTS submitted_by_email TEXT
     `);

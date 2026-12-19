@@ -1215,12 +1215,12 @@ export default function AwardsFestivalPage() {
                             <div className="rounded-[10px] sm:rounded-[13px] bg-white overflow-hidden flex flex-col h-full w-full">
                             <div className={`p-2 sm:p-2.5 ${theme.mat}`}>
                               <div
-                                className={`relative w-full flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs ${
+                                className={`relative w-full flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs bg-slate-950/5 ${
                                   award.photo_url
                                     ? award.image_aspect === '9:16'
                                       ? 'aspect-[9/16]'
                                       : 'aspect-video'
-                                    : 'h-36 sm:h-44 bg-slate-950/5'
+                                    : 'h-36 sm:h-44'
                                 }`}
                               >
                                 {award.photo_url ? (
@@ -1229,7 +1229,7 @@ export default function AwardsFestivalPage() {
                                     driveId={award.photo_drive_id}
                                     alt={award.name}
                                     size={1200}
-                                    className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
+                                    className="w-full h-full object-contain block group-hover:scale-[1.02] transition-transform duration-300"
                                   />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center opacity-40">

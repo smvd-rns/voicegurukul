@@ -699,7 +699,9 @@ async function ensureCorrectionColumns() {
         ADD COLUMN IF NOT EXISTS correction_requested_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS correction_requested_by TEXT,
         ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT,
-        ADD COLUMN IF NOT EXISTS submitted_by_email TEXT
+        ADD COLUMN IF NOT EXISTS submitted_by_email TEXT,
+        ADD COLUMN IF NOT EXISTS verification_remarks TEXT,
+        ADD COLUMN IF NOT EXISTS upgrade_verification_remarks TEXT
     `);
     _correctionColsEnsured = true;
   } catch (e) {
@@ -764,6 +766,7 @@ export async function verifyAndApproveCampRegistrationAction(
 
     await ensureCorrectionColumns();
     const adminIdentifier = user.email || user.id;
+    const verificationRemarks = data.remarks?.trim() || null;
 
     const sql = `
       UPDATE camp_registrations
@@ -775,8 +778,9 @@ export async function verifyAndApproveCampRegistrationAction(
         correction_reason = NULL,
         verified_at = NOW(),
         verified_by = $3,
+        verification_remarks = $4,
         updated_at = NOW()
-      WHERE id = $4
+      WHERE id = $5
       RETURNING *
     `;
 
@@ -784,6 +788,7 @@ export async function verifyAndApproveCampRegistrationAction(
       data.transactionId.trim(),
       data.receivedDate.trim(),
       adminIdentifier,
+      verificationRemarks,
       registrationId
     ]);
 
@@ -913,6 +918,7 @@ export async function verifyAndApproveCampBatchAction(
     }
 
     const adminIdentifier = user.email || user.id;
+    const verificationRemarks = data.remarks?.trim() || null;
 
     const sql = `
       UPDATE camp_registrations
@@ -924,8 +930,9 @@ export async function verifyAndApproveCampBatchAction(
         correction_reason = NULL,
         verified_at = NOW(),
         verified_by = $3,
+        verification_remarks = $4,
         updated_at = NOW()
-      WHERE (group_id = $4 OR payment_id = $4 OR id::text = $4)
+      WHERE (group_id = $5 OR payment_id = $5 OR id::text = $5)
         AND COALESCE(is_cancelled, false) = false
       RETURNING *
     `;
@@ -934,6 +941,7 @@ export async function verifyAndApproveCampBatchAction(
       data.transactionId.trim(),
       data.receivedDate.trim(),
       adminIdentifier,
+      verificationRemarks,
       batchId
     ]);
 
@@ -7725,6 +7733,7 @@ export async function verifyAndApproveAccommodationUpgradeAction(
     }
 
     const adminIdentifier = user.email || user.id;
+    const upgradeRemarks = data.remarks?.trim() || null;
     const res = await query(
       `UPDATE camp_registrations
        SET
@@ -7733,12 +7742,13 @@ export async function verifyAndApproveAccommodationUpgradeAction(
          upgrade_transaction_date = $2,
          upgrade_verified_at = NOW(),
          upgrade_verified_by = $3,
+         upgrade_verification_remarks = $4,
          updated_at = NOW()
-       WHERE (group_id = $4 OR id::text = $4)
+       WHERE (group_id = $5 OR id::text = $5)
          AND COALESCE(is_cancelled, false) = false
          AND upgrade_payment_status = 'processing'
        RETURNING *`,
-      [data.transactionId.trim(), data.receivedDate.trim(), adminIdentifier, batchId]
+      [data.transactionId.trim(), data.receivedDate.trim(), adminIdentifier, upgradeRemarks, batchId]
     );
 
     if (res.rows.length === 0) {

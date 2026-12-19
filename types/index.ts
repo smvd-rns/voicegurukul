@@ -761,6 +761,8 @@ export interface CampRegistration {
   transaction_date?: string;
   verified_at?: string;
   verified_by?: string;
+  verification_remarks?: string;
+  upgrade_verification_remarks?: string;
   payment_date?: string;
   is_cancelled?: boolean;
   cancellation_id?: string;

@@ -1208,9 +1208,52 @@ export default function CampRegistrationsAdminPage() {
   // Refund Filter State & Metrics
   const [refundSearchTerm, setRefundSearchTerm] = useState('');
   const [refundStatusFilter, setRefundStatusFilter] = useState<string>('all');
+  const [refundMethodFilter, setRefundMethodFilter] = useState<string>('all');
+  const [refundCenterFilter, setRefundCenterFilter] = useState<string>('all');
+
+  const { refundCenterOptions, refundMethodCounts } = useMemo(() => {
+    const centerMap = new Map<string, number>();
+    const methodCounts = { RAZORPAY: 0, ITT: 0, IDT: 0, CASH: 0, COUPON: 0, OTHER: 0 };
+
+    refundRequests.forEach((r) => {
+      const origPay = getRefundOriginalPayment(r);
+      const center = (origPay.voiceName || '').trim();
+      if (center) {
+        centerMap.set(center, (centerMap.get(center) || 0) + 1);
+      }
+      if (origPay.isRazorpay) methodCounts.RAZORPAY += 1;
+      else if (origPay.isItt) methodCounts.ITT += 1;
+      else if (origPay.isIdt) methodCounts.IDT += 1;
+      else if (origPay.isCash) methodCounts.CASH += 1;
+      else if (origPay.isCoupon) methodCounts.COUPON += 1;
+      else methodCounts.OTHER += 1;
+    });
+
+    const centers = Array.from(centerMap.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return { refundCenterOptions: centers, refundMethodCounts: methodCounts };
+  }, [refundRequests, registrations]);
 
   const filteredRefundRequests = refundRequests.filter(r => {
     if (refundStatusFilter !== 'all' && r.status !== refundStatusFilter) return false;
+
+    const origPay = getRefundOriginalPayment(r);
+
+    if (refundMethodFilter !== 'all') {
+      if (refundMethodFilter === 'RAZORPAY' && !origPay.isRazorpay) return false;
+      if (refundMethodFilter === 'ITT' && !origPay.isItt) return false;
+      if (refundMethodFilter === 'IDT' && !origPay.isIdt) return false;
+      if (refundMethodFilter === 'CASH' && !origPay.isCash) return false;
+      if (refundMethodFilter === 'COUPON' && !origPay.isCoupon) return false;
+      if (refundMethodFilter === 'OTHER' && (origPay.isRazorpay || origPay.isItt || origPay.isIdt || origPay.isCash || origPay.isCoupon)) return false;
+    }
+
+    if (refundCenterFilter !== 'all') {
+      if ((origPay.voiceName || '').trim() !== refundCenterFilter) return false;
+    }
+
     if (refundSearchTerm.trim()) {
       const q = refundSearchTerm.toLowerCase();
       const matchPoc = (r.poc_name || '').toLowerCase().includes(q);
@@ -1220,7 +1263,6 @@ export default function CampRegistrationsAdminPage() {
       const matchBank = (r.account_number || '').includes(q);
       const matchAttendees = Array.isArray(r.cancelled_registrations) && r.cancelled_registrations.some((cr: any) => (cr.participant_name || '').toLowerCase().includes(q));
 
-      const origPay = getRefundOriginalPayment(r);
       const matchMethod = (origPay.rawMethod || '').toLowerCase().includes(q);
       const matchDeduction = (origPay.deductionSource || '').toLowerCase().includes(q);
       const matchPasscode = (origPay.passcode || '').toLowerCase().includes(q);
@@ -1515,6 +1557,7 @@ export default function CampRegistrationsAdminPage() {
           attendees: [],
           verifiedAt: r.verified_at,
           verifiedBy: r.verified_by,
+          verificationRemarks: (r as any).verification_remarks || '',
           rejectionReason: r.cancellation_reason,
           correctionRequested: Boolean((r as any).correction_requested),
           correctionReason: (r as any).correction_reason || '',
@@ -1611,6 +1654,7 @@ export default function CampRegistrationsAdminPage() {
             createdAt: (r as any).upgrade_verified_at || (r as any).upgrade_transaction_date || r.updated_at || r.created_at,
             verifiedAt: (r as any).upgrade_verified_at,
             verifiedBy: (r as any).upgrade_verified_by,
+            verificationRemarks: (r as any).upgrade_verification_remarks || '',
             grossAmount: 0,
             totalAmount: 0,
             activeAmount: 0,
@@ -1925,12 +1969,23 @@ export default function CampRegistrationsAdminPage() {
               r.id === verifyingBatch.batchId ||
               verifyingBatch.attendees.some((a: any) => a.id === r.id);
             if (matches && !r.is_cancelled) {
+              if (isUpgrade) {
+                return {
+                  ...r,
+                  upgrade_payment_status: 'completed',
+                  upgrade_transaction_ref: batchVerifyTxnId.trim(),
+                  upgrade_transaction_date: batchVerifyDate.trim(),
+                  upgrade_verified_at: new Date().toISOString(),
+                  upgrade_verification_remarks: batchVerifyRemarks.trim() || undefined,
+                };
+              }
               return {
                 ...r,
                 payment_status: 'completed',
                 payment_id: batchVerifyTxnId.trim(),
                 payment_date: batchVerifyDate.trim(),
                 verified_at: new Date().toISOString(),
+                verification_remarks: batchVerifyRemarks.trim() || undefined,
               };
             }
             return r;
@@ -3277,29 +3332,76 @@ export default function CampRegistrationsAdminPage() {
               </div>
             </div>
 
-            {/* Search & Status Filter: Compact on Mobile */}
-            <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row gap-2 sm:gap-3 items-center justify-between">
+            {/* Search, Payment Type, Center & Status Filter: Compact on Mobile */}
+            <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row gap-2 sm:gap-3 items-stretch lg:items-center justify-between">
               <div className="relative flex-1 w-full">
                 <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={refundSearchTerm}
                   onChange={(e) => setRefundSearchTerm(e.target.value)}
-                  placeholder="Search refunds by devotee name, phone, email, or UPI..."
+                  placeholder="Search refunds by devotee name, phone, email, UTR, or UPI..."
                   className="w-full pl-8 sm:pl-10 pr-3 sm:pr-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 outline-none transition-all placeholder:text-slate-400 shadow-2xs hover:border-amber-400"
                 />
               </div>
 
-              <select
-                value={refundStatusFilter}
-                onChange={(e) => setRefundStatusFilter(e.target.value)}
-                className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto"
-              >
-                <option value="all">All Statuses ({refundRequests.length})</option>
-                <option value="pending">⏳ Pending Payout ({pendingRefundsCount})</option>
-                <option value="refunded">✅ Money Transferred ({completedRefundsCount})</option>
-                <option value="rejected">❌ Rejected</option>
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={refundMethodFilter}
+                  onChange={(e) => setRefundMethodFilter(e.target.value)}
+                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto"
+                >
+                  <option value="all">All Payment Types ({refundRequests.length})</option>
+                  <option value="RAZORPAY">Razorpay Online ({refundMethodCounts.RAZORPAY})</option>
+                  <option value="ITT">Inter-Temple Transfer (ITT) ({refundMethodCounts.ITT})</option>
+                  <option value="IDT">Dept Transfer (IDT) ({refundMethodCounts.IDT})</option>
+                  <option value="CASH">Cash ({refundMethodCounts.CASH})</option>
+                  <option value="COUPON">Coupon / Waiver ({refundMethodCounts.COUPON})</option>
+                  {refundMethodCounts.OTHER > 0 && (
+                    <option value="OTHER">Other ({refundMethodCounts.OTHER})</option>
+                  )}
+                </select>
+
+                <select
+                  value={refundCenterFilter}
+                  onChange={(e) => setRefundCenterFilter(e.target.value)}
+                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto max-w-full sm:max-w-[200px]"
+                >
+                  <option value="all">All Centers ({refundCenterOptions.length})</option>
+                  {refundCenterOptions.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} ({c.count})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={refundStatusFilter}
+                  onChange={(e) => setRefundStatusFilter(e.target.value)}
+                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-full border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none shadow-2xs hover:border-amber-400 focus:border-amber-500 cursor-pointer transition-all w-full sm:w-auto"
+                >
+                  <option value="all">All Statuses ({refundRequests.length})</option>
+                  <option value="pending">⏳ Pending Payout ({pendingRefundsCount})</option>
+                  <option value="refunded">✅ Money Transferred ({completedRefundsCount})</option>
+                  <option value="rejected">❌ Rejected</option>
+                </select>
+
+                {(refundSearchTerm || refundStatusFilter !== 'all' || refundMethodFilter !== 'all' || refundCenterFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRefundSearchTerm('');
+                      setRefundStatusFilter('all');
+                      setRefundMethodFilter('all');
+                      setRefundCenterFilter('all');
+                    }}
+                    className="px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Clear ({filteredRefundRequests.length}/{refundRequests.length})</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Refunds Table: Compact on Mobile */}
@@ -3308,7 +3410,7 @@ export default function CampRegistrationsAdminPage() {
                 <Undo2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                 <h3 className="text-sm sm:text-base font-bold text-slate-800">No Refund Requests</h3>
                 <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-                  {refundSearchTerm || refundStatusFilter !== 'all'
+                  {refundSearchTerm || refundStatusFilter !== 'all' || refundMethodFilter !== 'all' || refundCenterFilter !== 'all'
                     ? 'No requests match your search criteria.'
                     : 'No devotees have requested cancellations or refunds for this camp retreat.'}
                 </p>
@@ -3666,97 +3768,171 @@ export default function CampRegistrationsAdminPage() {
 
                             {/* Action Buttons */}
                             <td className="py-2 px-2.5 sm:py-2.5 sm:px-4 text-right whitespace-nowrap">
-                              {isPending ? (
-                                <div className="flex items-center justify-end gap-1.5">
-                                  {attendeeCount > 0 && (
+                              {(() => {
+                                const openRefundInspect = () => {
+                                  const cancelledRegIds = Array.isArray(req.cancelled_registrations)
+                                    ? req.cancelled_registrations.map((cr: any) => cr.reg_id).filter(Boolean)
+                                    : [];
+                                  const matchedBatch =
+                                    transferBatches.find((b: any) =>
+                                      !b.isUpgradeBatch && (
+                                        (req.group_id && (b.batchId === req.group_id || b.key === req.group_id)) ||
+                                        (origPay.paymentId && b.paymentId === origPay.paymentId) ||
+                                        (origPay.txnRef && b.transactionRef === origPay.txnRef) ||
+                                        (cancelledRegIds.length > 0 && b.attendees?.some((a: any) => cancelledRegIds.includes(a.id))) ||
+                                        (req.registration_id && b.attendees?.some((a: any) => a.id === req.registration_id))
+                                      )
+                                    ) || {
+                                      batchId: req.group_id || origPay.paymentId || req.registration_id || req.id,
+                                      centerName: origPay.voiceName || origPay.parentTemple || 'General',
+                                      pocName: req.poc_name || '—',
+                                      pocContact: req.poc_contact || '—',
+                                      isRazorpay: origPay.isRazorpay,
+                                      isItt: origPay.isItt,
+                                      isIdt: origPay.isIdt,
+                                      paymentMethod: origPay.rawMethod || 'Other',
+                                      paymentId: origPay.paymentId,
+                                      transactionRef: origPay.txnRef,
+                                      orderId: origPay.orderId,
+                                      couponCode: origPay.couponCode,
+                                      deductionSource: origPay.deductionSource,
+                                      passcode: origPay.passcode,
+                                      transactionDate: origPay.paymentDate,
+                                      verifiedBy: origPay.matchedReg?.verified_by,
+                                      verifiedAt: origPay.matchedReg?.verified_at,
+                                      verificationRemarks: (origPay.matchedReg as any)?.verification_remarks || '',
+                                      rejectionReason: origPay.matchedReg?.cancellation_reason,
+                                      correctionRequested: Boolean((origPay.matchedReg as any)?.correction_requested),
+                                      correctionReason: (origPay.matchedReg as any)?.correction_reason || '',
+                                      screenshotUrl: origPay.screenshotUrl,
+                                      totalAmount: Number(req.original_total_amount || origPay.matchedReg?.total_cost || 0),
+                                      status: origPay.matchedReg?.payment_status || 'completed',
+                                      attendees: cancelledList.map((cr: any, idx: number) => ({
+                                        id: cr.reg_id || `${req.id}_${idx}`,
+                                        name: cr.participant_name || req.poc_name || 'Devotee',
+                                        track: cr.camp_track || 'Cancelled',
+                                        cost: Number(cr.total_cost || cr.refund_amount || 0),
+                                        isCancelled: true,
+                                      })),
+                                    };
+                                  setInspectingBatch(matchedBatch);
+                                };
+
+                                const inspectBtn = (
+                                  <button
+                                    type="button"
+                                    onClick={openRefundInspect}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[11px] transition-colors cursor-pointer"
+                                    title="Inspect full original payment & audit details"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-slate-600" />
+                                    <span>Inspect</span>
+                                  </button>
+                                );
+
+                                if (isPending) {
+                                  return (
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {inspectBtn}
+                                      {attendeeCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (attendeeCount === 1 && cancelledList[0]?.reg_id) {
+                                              handleRestoreCancelledPass(req, cancelledList[0].reg_id, cancelledList[0].participant_name || req.poc_name);
+                                            } else {
+                                              setManageRefundPassesModal(req);
+                                            }
+                                          }}
+                                          disabled={restoringRegId !== null}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] transition-all cursor-pointer disabled:opacity-50"
+                                          title={attendeeCount > 1 ? 'Restore individual pass(es) from this bulk cancellation' : 'Revert cancelled pass back to valid'}
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5" />
+                                          <span>{attendeeCount > 1 ? 'Restore' : 'Restore Pass'}</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenPayoutModal(req, 'refund')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all cursor-pointer"
+                                        title="Record bank/UPI payout"
+                                      >
+                                        <Banknote className="w-3.5 h-3.5" />
+                                        <span>Record Payout</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenPayoutModal(req, 'reject')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-all cursor-pointer"
+                                        title="Reject refund request"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                        <span>Reject</span>
+                                      </button>
+                                    </div>
+                                  );
+                                }
+
+                                if (isRefunded) {
+                                  return (
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {inspectBtn}
+                                      {attendeeCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setManageRefundPassesModal(req)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                          title="Restore cancelled pass(es) back to valid"
+                                        >
+                                          <RotateCcw className="w-3 h-3 text-indigo-600" />
+                                          <span>Restore Pass</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setViewRefundReceipt(req)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                      >
+                                        <Eye className="w-3 h-3 text-slate-600" />
+                                        <span>View Receipt</span>
+                                      </button>
+                                    </div>
+                                  );
+                                }
+
+                                return (
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    {inspectBtn}
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        if (attendeeCount === 1 && cancelledList[0]?.reg_id) {
-                                          handleRestoreCancelledPass(req, cancelledList[0].reg_id, cancelledList[0].participant_name || req.poc_name);
-                                        } else {
-                                          setManageRefundPassesModal(req);
-                                        }
-                                      }}
-                                      disabled={restoringRegId !== null}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] transition-all cursor-pointer disabled:opacity-50"
-                                      title={attendeeCount > 1 ? 'Restore individual pass(es) from this bulk cancellation' : 'Revert cancelled pass back to valid'}
+                                      onClick={() => setViewRefundReceipt(req)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
                                     >
-                                      <RotateCcw className="w-3.5 h-3.5" />
-                                      <span>{attendeeCount > 1 ? 'Restore' : 'Restore Pass'}</span>
+                                      <Eye className="w-3 h-3 text-slate-600" />
+                                      <span>View Details</span>
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenPayoutModal(req, 'refund')}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all cursor-pointer"
-                                    title="Record bank/UPI payout"
-                                  >
-                                    <Banknote className="w-3.5 h-3.5" />
-                                    <span>Record Payout</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenPayoutModal(req, 'reject')}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-all cursor-pointer"
-                                    title="Reject refund request"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                    <span>Reject</span>
-                                  </button>
-                                </div>
-                              ) : isRefunded ? (
-                                <div className="flex items-center justify-end gap-1.5">
-                                  {attendeeCount > 0 && (
                                     <button
                                       type="button"
-                                      onClick={() => setManageRefundPassesModal(req)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10px] transition-colors cursor-pointer"
-                                      title="Restore cancelled pass(es) back to valid"
+                                      onClick={() => handleReopenRefund(req)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px] transition-colors cursor-pointer"
+                                      title="Reopen back to pending"
                                     >
-                                      <RotateCcw className="w-3 h-3 text-indigo-600" />
-                                      <span>Restore Pass</span>
+                                      <RotateCcw className="w-3 h-3 text-amber-600" />
+                                      <span>Reopen</span>
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => setViewRefundReceipt(req)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
-                                  >
-                                    <Eye className="w-3 h-3 text-slate-600" />
-                                    <span>View Receipt</span>
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setViewRefundReceipt(req)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] transition-colors cursor-pointer"
-                                  >
-                                    <Eye className="w-3 h-3 text-slate-600" />
-                                    <span>View Details</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReopenRefund(req)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px] transition-colors cursor-pointer"
-                                    title="Reopen back to pending"
-                                  >
-                                    <RotateCcw className="w-3 h-3 text-amber-600" />
-                                    <span>Reopen</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenPayoutModal(req, 'refund')}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs transition-all cursor-pointer"
-                                    title="Pay refund now"
-                                  >
-                                    <Banknote className="w-3 h-3" />
-                                    <span>Pay Out</span>
-                                  </button>
-                                </div>
-                              )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenPayoutModal(req, 'refund')}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shadow-2xs transition-all cursor-pointer"
+                                      title="Pay refund now"
+                                    >
+                                      <Banknote className="w-3 h-3" />
+                                      <span>Pay Out</span>
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
@@ -5350,11 +5526,60 @@ export default function CampRegistrationsAdminPage() {
                   <span className="font-mono font-bold text-slate-900">{formatDisplayDate(inspectingBatch.transactionDate)}</span>
                 </div>
               )}
+              {inspectingBatch.verifiedBy && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Verified By:</span>
+                  <span className="font-bold text-slate-900">{inspectingBatch.verifiedBy}</span>
+                </div>
+              )}
+              {inspectingBatch.verifiedAt && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Verified On:</span>
+                  <span className="font-mono text-slate-700">{new Date(inspectingBatch.verifiedAt).toLocaleString('en-IN')}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between pt-1 border-t border-slate-200 font-extrabold text-sm">
                 <span className="text-slate-800">Total Paid:</span>
                 <span className="text-emerald-700">₹{inspectingBatch.totalAmount.toLocaleString('en-IN')}</span>
               </div>
             </div>
+
+            {(inspectingBatch.verificationRemarks || inspectingBatch.verifiedBy || inspectingBatch.status === 'completed') && (
+              <div className={`p-3 rounded-xl border space-y-1 text-xs ${
+                inspectingBatch.verificationRemarks
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-slate-50 border-slate-200'
+              }`}>
+                <span className={`text-[10.5px] font-bold uppercase tracking-wider block ${
+                  inspectingBatch.verificationRemarks ? 'text-amber-800' : 'text-slate-500'
+                }`}>
+                  Accountant / Verification Comment:
+                </span>
+                {inspectingBatch.verificationRemarks ? (
+                  <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">{inspectingBatch.verificationRemarks}</p>
+                ) : (
+                  <p className="text-slate-400 italic">No comment recorded</p>
+                )}
+              </div>
+            )}
+
+            {inspectingBatch.rejectionReason && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-1 text-xs">
+                <span className="text-[10.5px] font-bold text-rose-800 uppercase tracking-wider block">
+                  Rejection / Cancellation Reason:
+                </span>
+                <p className="text-rose-900 whitespace-pre-wrap leading-relaxed">{inspectingBatch.rejectionReason}</p>
+              </div>
+            )}
+
+            {inspectingBatch.correctionRequested && inspectingBatch.correctionReason && (
+              <div className="p-3 rounded-xl bg-orange-50 border border-orange-200 space-y-1 text-xs">
+                <span className="text-[10.5px] font-bold text-orange-800 uppercase tracking-wider block">
+                  Correction Requested Reason:
+                </span>
+                <p className="text-orange-900 whitespace-pre-wrap leading-relaxed">{inspectingBatch.correctionReason}</p>
+              </div>
+            )}
 
             {inspectingBatch.screenshotUrl && (
               <div className="space-y-1">
@@ -6237,6 +6462,15 @@ export default function CampRegistrationsAdminPage() {
                 <div className="flex justify-between text-slate-600 text-[11px]">
                   <span>Approved By:</span>
                   <span className="text-slate-700">{viewDetailsReg.verified_by}</span>
+                </div>
+              )}
+
+              {viewDetailsReg.verification_remarks && (
+                <div className="pt-1.5 mt-1 border-t border-slate-200/70 text-[11px]">
+                  <span className="text-slate-600 font-semibold block mb-0.5">Accountant / Verification Comment:</span>
+                  <p className="text-slate-800 bg-white/80 rounded-lg px-2.5 py-1.5 border border-slate-200/70 whitespace-pre-wrap">
+                    {viewDetailsReg.verification_remarks}
+                  </p>
                 </div>
               )}
             </div>

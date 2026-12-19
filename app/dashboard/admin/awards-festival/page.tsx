@@ -911,12 +911,12 @@ export default function AdminAwardsFestivalPage() {
                         <div className="rounded-[13px] bg-white overflow-hidden flex flex-col w-full">
                           <div className={`p-2 sm:p-2.5 ${theme.mat}`}>
                             <div
-                              className={`relative flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs ${
+                              className={`relative flex items-center justify-center overflow-hidden rounded-lg sm:rounded-xl ring-1 ring-black/10 shadow-xs bg-slate-950/5 ${
                                 award.photo_url
                                   ? award.image_aspect === '9:16'
                                     ? 'aspect-[9/16] w-full'
                                     : 'aspect-video w-full'
-                                  : 'h-44 bg-slate-950/5'
+                                  : 'h-44'
                               }`}
                             >
                               {award.photo_url ? (
@@ -925,7 +925,7 @@ export default function AdminAwardsFestivalPage() {
                                   driveId={award.photo_drive_id}
                                   alt={award.name}
                                   size={1200}
-                                  className="w-full h-full object-cover block"
+                                  className="w-full h-full object-contain block"
                                 />
                               ) : (
                                 <div className="w-full h-full flex items-center justify-center opacity-40">
