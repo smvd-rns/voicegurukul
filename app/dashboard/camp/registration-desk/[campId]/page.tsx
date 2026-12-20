@@ -39,7 +39,18 @@ interface VoiceGroup {
   key: string;
   label: string;
   total: number;
+  cvTotal: number;
   done: number;
+}
+
+type StayStatus = 'cv_floor' | 'ashram' | 'outside';
+
+function getStayStatus(reg: CampRegistration): StayStatus {
+  const pType = (reg.participant_type || '').trim().toLowerCase();
+  const acc = String(reg.accommodation || '').trim().toLowerCase();
+  if (pType.includes('brahmachari')) return 'ashram';
+  if (acc === 'yes' || acc.includes('cv')) return 'cv_floor';
+  return 'outside';
 }
 
 function getVoiceLabel(reg: CampRegistration): string {
@@ -100,6 +111,9 @@ export default function RegistrationDeskPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVoiceKey, setSelectedVoiceKey] = useState<string>('ALL');
+  const [selectedCampTrack, setSelectedCampTrack] = useState<string>('ALL');
+  const [selectedTemple, setSelectedTemple] = useState<string>('ALL');
+  const [selectedCenter, setSelectedCenter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
@@ -132,23 +146,83 @@ export default function RegistrationDeskPage() {
     loadData();
   }, [loadData]);
 
-  // Overall stats
+  const getRegTemple = (r: CampRegistration) => (r.parent_temple || '').trim();
+  const getRegCenter = (r: CampRegistration) => ((r.current_center || r.voice_name || '').trim() || 'Independent / Other');
+  const getRegCamp = (r: CampRegistration) => (r.camp_track || '').trim();
+
+  const uniqueCamps = useMemo(
+    () => Array.from(new Set(registrations.map(getRegCamp).filter(Boolean))).sort(),
+    [registrations]
+  );
+
+  const batchStats = useMemo(() => {
+    const map = new Map<string, { batch: string; total: number; cvTotal: number; done: number }>();
+    for (const r of registrations) {
+      const b = getRegCamp(r) || 'Default Camp';
+      const cur = map.get(b) || { batch: b, total: 0, cvTotal: 0, done: 0 };
+      cur.total += 1;
+      if (getStayStatus(r) === 'cv_floor') {
+        cur.cvTotal += 1;
+        if (isParticipantDone(r)) cur.done += 1;
+      }
+      map.set(b, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => a.batch.localeCompare(b.batch));
+  }, [registrations]);
+
+  const uniqueTemples = useMemo(
+    () => Array.from(new Set(registrations.map(getRegTemple).filter(Boolean))).sort(),
+    [registrations]
+  );
+
+  const uniqueCenters = useMemo(() => {
+    const base = selectedTemple === 'ALL'
+      ? registrations
+      : registrations.filter((r) => getRegTemple(r) === selectedTemple);
+    return Array.from(new Set(base.map(getRegCenter))).sort();
+  }, [registrations, selectedTemple]);
+
+  const scopedRegistrations = useMemo(() => {
+    return registrations.filter((r) => {
+      if (selectedCampTrack !== 'ALL' && (getRegCamp(r) || 'Default Camp') !== selectedCampTrack) return false;
+      if (selectedTemple !== 'ALL' && getRegTemple(r) !== selectedTemple) return false;
+      if (selectedCenter !== 'ALL' && getRegCenter(r) !== selectedCenter) return false;
+      return true;
+    });
+  }, [registrations, selectedCampTrack, selectedTemple, selectedCenter]);
+
+  const overallCvStats = useMemo(() => {
+    let cvTotal = 0;
+    let done = 0;
+    for (const r of registrations) {
+      if (getStayStatus(r) === 'cv_floor') {
+        cvTotal += 1;
+        if (isParticipantDone(r)) done += 1;
+      }
+    }
+    return { cvTotal, done };
+  }, [registrations]);
+
+  // Overall stats (scoped to selected camp / temple / center)
   const stats = useMemo(() => {
-    const total = registrations.length;
-    const done = registrations.filter((r) => isParticipantDone(r)).length;
-    const voiceSet = new Set(registrations.map((r) => getVoiceLabel(r).toLowerCase()));
+    const total = scopedRegistrations.length;
+    const cvRegs = scopedRegistrations.filter((r) => getStayStatus(r) === 'cv_floor');
+    const cvTotal = cvRegs.length;
+    const done = cvRegs.filter((r) => isParticipantDone(r)).length;
+    const voiceSet = new Set(scopedRegistrations.map((r) => getVoiceLabel(r).toLowerCase()));
     return {
       total,
+      cvTotal,
       done,
-      pending: total - done,
+      pending: cvTotal - done,
       voicesCount: voiceSet.size,
     };
-  }, [registrations]);
+  }, [scopedRegistrations]);
 
   // Group all VOICEs coming for the camp
   const voiceGroups = useMemo<VoiceGroup[]>(() => {
     const map = new Map<string, VoiceGroup>();
-    for (const reg of registrations) {
+    for (const reg of scopedRegistrations) {
       const label = getVoiceLabel(reg);
       const key = label.toLowerCase();
       if (!map.has(key)) {
@@ -156,12 +230,16 @@ export default function RegistrationDeskPage() {
           key,
           label,
           total: 0,
+          cvTotal: 0,
           done: 0,
         });
       }
       const grp = map.get(key)!;
       grp.total += 1;
-      if (isParticipantDone(reg)) grp.done += 1;
+      if (getStayStatus(reg) === 'cv_floor') {
+        grp.cvTotal += 1;
+        if (isParticipantDone(reg)) grp.done += 1;
+      }
     }
 
     return Array.from(map.values()).sort((a, b) => {
@@ -169,7 +247,7 @@ export default function RegistrationDeskPage() {
       if (b.label === 'Independent / Other') return -1;
       return a.label.localeCompare(b.label);
     });
-  }, [registrations]);
+  }, [scopedRegistrations]);
 
   // Filter VOICE list by searchQuery (desktop) or mobileVoiceSearch (mobile drawer)
   const filteredVoices = useMemo(() => {
@@ -187,7 +265,7 @@ export default function RegistrationDeskPage() {
   // Filter participants
   const filteredRegistrations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return registrations.filter((r) => {
+    return scopedRegistrations.filter((r) => {
       const voiceLabel = getVoiceLabel(r);
       const voiceKey = voiceLabel.toLowerCase();
 
@@ -195,9 +273,10 @@ export default function RegistrationDeskPage() {
         return false;
       }
 
+      const eligible = getStayStatus(r) === 'cv_floor';
       const done = isParticipantDone(r);
-      if (statusFilter === 'pending' && done) return false;
-      if (statusFilter === 'completed' && !done) return false;
+      if (statusFilter === 'pending' && (!eligible || done)) return false;
+      if (statusFilter === 'completed' && (!eligible || !done)) return false;
 
       if (q) {
         const matches =
@@ -205,18 +284,20 @@ export default function RegistrationDeskPage() {
           (r.participant_name || '').toLowerCase().includes(q) ||
           (r.whatsapp || '').toLowerCase().includes(q) ||
           (r.email || '').toLowerCase().includes(q) ||
-          (r.camp_track || '').toLowerCase().includes(q);
+          (r.camp_track || '').toLowerCase().includes(q) ||
+          (r.parent_temple || '').toLowerCase().includes(q) ||
+          (r.current_center || '').toLowerCase().includes(q);
         if (!matches) return false;
       }
 
       return true;
     });
-  }, [registrations, selectedVoiceKey, statusFilter, searchQuery]);
+  }, [scopedRegistrations, selectedVoiceKey, statusFilter, searchQuery]);
 
   // Reset to page 1 when filters or pageSize change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedVoiceKey, statusFilter, pageSize]);
+  }, [searchQuery, selectedVoiceKey, selectedCampTrack, selectedTemple, selectedCenter, statusFilter, pageSize]);
 
   const totalFiltered = filteredRegistrations.length;
   const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
@@ -230,7 +311,11 @@ export default function RegistrationDeskPage() {
   );
 
   const visibleIds = useMemo(
-    () => paginatedRegistrations.map((r) => r.id).filter(Boolean) as string[],
+    () =>
+      paginatedRegistrations
+        .filter((r) => getStayStatus(r) === 'cv_floor')
+        .map((r) => r.id)
+        .filter(Boolean) as string[],
     [paginatedRegistrations]
   );
 
@@ -428,10 +513,13 @@ export default function RegistrationDeskPage() {
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-2 flex items-center justify-between">
               <div>
                 <div className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase">
-                  Devotees
+                  Total Registered{selectedCampTrack !== 'ALL' ? ` · ${selectedCampTrack}` : ''}
                 </div>
                 <div className="text-base sm:text-xl font-black text-slate-900 leading-tight">
                   {stats.total}
+                  <span className="text-[11px] font-semibold text-slate-500 ml-1.5">
+                    ({stats.cvTotal} CV Floor)
+                  </span>
                 </div>
               </div>
               <Users className="w-4 h-4 text-slate-400 hidden sm:block" />
@@ -452,12 +540,12 @@ export default function RegistrationDeskPage() {
             <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/80 px-2.5 py-2 flex items-center justify-between">
               <div>
                 <div className="text-[10px] sm:text-[11px] font-bold text-emerald-700 uppercase">
-                  Arrived &amp; Band
+                  Arrived &amp; Band (CV Floor)
                 </div>
                 <div className="text-base sm:text-xl font-black text-emerald-700 leading-tight">
                   {stats.done}{' '}
                   <span className="text-[11px] font-semibold text-emerald-600/80">
-                    / {stats.total}
+                    / {stats.cvTotal}
                   </span>
                 </div>
               </div>
@@ -488,6 +576,49 @@ export default function RegistrationDeskPage() {
               )}
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {uniqueTemples.length > 0 && (
+                <select
+                  value={selectedTemple}
+                  onChange={(e) => {
+                    setSelectedTemple(e.target.value);
+                    setSelectedCenter('ALL');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 max-w-[160px]"
+                >
+                  <option value="ALL">All Temples</option>
+                  {uniqueTemples.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={selectedCenter}
+                onChange={(e) => setSelectedCenter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 max-w-[160px]"
+              >
+                <option value="ALL">All Centers</option>
+                {uniqueCenters.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              {uniqueCamps.length > 0 && (
+                <select
+                  value={selectedCampTrack}
+                  onChange={(e) => {
+                    setSelectedCampTrack(e.target.value);
+                    setSelectedVoiceKey('ALL');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 max-w-[160px]"
+                >
+                  <option value="ALL">All Camps</option>
+                  {uniqueCamps.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
               {(
                 [
@@ -514,6 +645,59 @@ export default function RegistrationDeskPage() {
               })}
             </div>
           </div>
+
+          {batchStats.length > 1 && (
+            <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-400 shrink-0">
+                Camps:
+              </span>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCampTrack('ALL');
+                    setSelectedVoiceKey('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedCampTrack === 'ALL'
+                      ? 'bg-slate-800 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  All ({overallCvStats.done}/{overallCvStats.cvTotal})
+                </button>
+                {batchStats.map((b) => {
+                  const active = selectedCampTrack === b.batch;
+                  return (
+                    <button
+                      key={b.batch}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCampTrack(active ? 'ALL' : b.batch);
+                        setSelectedVoiceKey('ALL');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>{b.batch}</span>
+                      <span className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold ${
+                        active
+                          ? 'bg-indigo-800 text-indigo-50'
+                          : b.done > 0
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-white text-slate-500'
+                      }`}>
+                        {b.done}/{b.cvTotal}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Mobile VOICE Selector Button (opens clean searchable drawer) */}
@@ -612,17 +796,17 @@ export default function RegistrationDeskPage() {
                   <div>
                     <p className="text-xs font-black text-slate-900">All VOICEs</p>
                     <p className="text-[11px] text-slate-500">
-                      {stats.done} / {stats.total} arrived &amp; band given
+                      {stats.done} / {stats.cvTotal} CV bands
                     </p>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-black bg-slate-100 text-slate-700">
+                  <span className="px-2 py-0.5 rounded-full text-xs font-black bg-slate-100 text-slate-700" title="Total Registered">
                     {stats.total}
                   </span>
                 </button>
 
                 {mobileDrawerVoices.map((v) => {
                   const active = selectedVoiceKey === v.key;
-                  const allDone = v.total > 0 && v.done === v.total;
+                  const allDone = v.cvTotal > 0 && v.done === v.cvTotal;
                   return (
                     <button
                       key={v.key}
@@ -641,13 +825,14 @@ export default function RegistrationDeskPage() {
                           {allDone && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          {v.done}/{v.total} done
+                          {v.done}/{v.cvTotal} CV bands
                         </p>
                       </div>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-black shrink-0 ${
                           active ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
                         }`}
+                        title="Total Registered from Center"
                       >
                         {v.total}
                       </span>
@@ -694,10 +879,10 @@ export default function RegistrationDeskPage() {
                 <div className="min-w-0">
                   <p className="text-xs font-black text-slate-900">All VOICEs</p>
                   <p className="text-[10px] text-slate-500">
-                    {stats.done}/{stats.total} checked in
+                    {stats.done}/{stats.cvTotal} CV bands
                   </p>
                 </div>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700">
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700" title="Total Registered">
                   {stats.total}
                 </span>
               </button>
@@ -709,7 +894,7 @@ export default function RegistrationDeskPage() {
               ) : (
                 filteredVoices.map((v) => {
                   const active = selectedVoiceKey === v.key;
-                  const allDone = v.total > 0 && v.done === v.total;
+                  const allDone = v.cvTotal > 0 && v.done === v.cvTotal;
                   return (
                     <button
                       key={v.key}
@@ -727,7 +912,7 @@ export default function RegistrationDeskPage() {
                           {allDone && <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />}
                         </p>
                         <p className="text-[10px] text-slate-500">
-                          {v.done}/{v.total} done
+                          {v.done}/{v.cvTotal} CV bands
                         </p>
                       </div>
                       <span
@@ -736,6 +921,7 @@ export default function RegistrationDeskPage() {
                             ? 'bg-indigo-600 text-white'
                             : 'bg-slate-100 text-slate-700'
                         }`}
+                        title="Total Registered from Center"
                       >
                         {v.total}
                       </span>
@@ -804,6 +990,8 @@ export default function RegistrationDeskPage() {
                     const isSelected = selectedIds.has(id);
                     const isUpdating = updatingIds.has(id);
                     const done = isParticipantDone(reg);
+                    const stayStatus = getStayStatus(reg);
+                    const isCvFloor = stayStatus === 'cv_floor';
                     const voiceLabel = getVoiceLabel(reg);
                     const paymentBadge = getPaymentStatusBadge(reg);
 
@@ -813,7 +1001,7 @@ export default function RegistrationDeskPage() {
                         className={`bg-white rounded-xl border-l-4 border p-2.5 space-y-1.5 transition-all ${
                           isSelected
                             ? 'border-indigo-500 border-l-indigo-600 ring-2 ring-indigo-500/15 bg-indigo-50/20'
-                            : done
+                            : isCvFloor && done
                             ? 'border-emerald-200 border-l-emerald-500 bg-emerald-50/20'
                             : 'border-slate-200 border-l-slate-300 shadow-2xs'
                         }`}
@@ -821,18 +1009,22 @@ export default function RegistrationDeskPage() {
                         {/* Top Row: Tick + Name + Quick Action Pill */}
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2 min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => toggleSelectOne(id)}
-                              aria-label={`Select ${reg.participant_name}`}
-                              className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                                isSelected
-                                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                                  : 'bg-white border-slate-300'
-                              }`}
-                            >
-                              {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
-                            </button>
+                            {isCvFloor ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleSelectOne(id)}
+                                aria-label={`Select ${reg.participant_name}`}
+                                className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : 'bg-white border-slate-300'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                              </button>
+                            ) : (
+                              <span className="mt-0.5 w-4 h-4 shrink-0" />
+                            )}
 
                             <div className="min-w-0">
                               <h3 className="text-[13px] font-black text-slate-900 truncate leading-tight">
@@ -857,31 +1049,41 @@ export default function RegistrationDeskPage() {
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={isUpdating}
-                            onClick={() =>
-                              applyStatusUpdate(
-                                [id],
-                                !done,
-                                !done
-                                  ? `${reg.participant_name} marked arrived & band given!`
-                                  : `Status reset for ${reg.participant_name}`
-                              )
-                            }
-                            className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold border flex items-center gap-1 transition-all cursor-pointer ${
-                              done
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
-                            }`}
-                          >
-                            {isUpdating ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="w-3 h-3" />
-                            )}
-                            <span>{done ? 'Done ✓' : 'Give Band'}</span>
-                          </button>
+                          {isCvFloor ? (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                applyStatusUpdate(
+                                  [id],
+                                  !done,
+                                  !done
+                                    ? `${reg.participant_name} marked arrived & band given!`
+                                    : `Status reset for ${reg.participant_name}`
+                                )
+                              }
+                              className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold border flex items-center gap-1 transition-all cursor-pointer ${
+                                done
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                  : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
+                              }`}
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
+                              )}
+                              <span>{done ? 'Done ✓' : 'Give Band'}</span>
+                            </button>
+                          ) : stayStatus === 'ashram' ? (
+                            <span className="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              Ashram Stay
+                            </span>
+                          ) : (
+                            <span className="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              Outside Stay
+                            </span>
+                          )}
                         </div>
 
                         {/* Contact & Stay Row */}
@@ -954,6 +1156,8 @@ export default function RegistrationDeskPage() {
                           const isSelected = selectedIds.has(id);
                           const isUpdating = updatingIds.has(id);
                           const done = isParticipantDone(reg);
+                          const stayStatus = getStayStatus(reg);
+                          const isCvFloor = stayStatus === 'cv_floor';
                           const voiceLabel = getVoiceLabel(reg);
                           const paymentBadge = getPaymentStatusBadge(reg);
 
@@ -963,24 +1167,26 @@ export default function RegistrationDeskPage() {
                               className={`transition-colors ${
                                 isSelected
                                   ? 'bg-indigo-50/70'
-                                  : done
+                                  : isCvFloor && done
                                   ? 'bg-emerald-50/30 hover:bg-emerald-50/50'
                                   : 'hover:bg-slate-50/80'
                               }`}
                             >
                               <td className="py-2 pl-3.5 pr-2 align-middle">
-                                <button
-                                  type="button"
-                                  onClick={() => toggleSelectOne(id)}
-                                  aria-label={`Select ${reg.participant_name}`}
-                                  className={`w-4 h-4 rounded border flex items-center justify-center transition-all cursor-pointer ${
-                                    isSelected
-                                      ? 'bg-indigo-600 border-indigo-600 text-white'
-                                      : 'bg-white border-slate-300 hover:border-indigo-400'
-                                  }`}
-                                >
-                                  {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
-                                </button>
+                                {isCvFloor ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSelectOne(id)}
+                                    aria-label={`Select ${reg.participant_name}`}
+                                    className={`w-4 h-4 rounded border flex items-center justify-center transition-all cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                                        : 'bg-white border-slate-300 hover:border-indigo-400'
+                                    }`}
+                                  >
+                                    {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                                  </button>
+                                ) : null}
                               </td>
 
                               <td className="py-2 px-2.5 align-middle">
@@ -1036,31 +1242,41 @@ export default function RegistrationDeskPage() {
                               </td>
 
                               <td className="py-2 px-3 align-middle text-right">
-                                <button
-                                  type="button"
-                                  disabled={isUpdating}
-                                  onClick={() =>
-                                    applyStatusUpdate(
-                                      [id],
-                                      !done,
-                                      !done
-                                        ? `${reg.participant_name} marked arrived & band given!`
-                                        : `Status reset for ${reg.participant_name}`
-                                    )
-                                  }
-                                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                                    done
-                                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                      : 'bg-white text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
-                                  }`}
-                                >
-                                  {isUpdating ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>{done ? 'Arrived & Band ✓' : 'Mark & Give Band'}</span>
-                                </button>
+                                {isCvFloor ? (
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating}
+                                    onClick={() =>
+                                      applyStatusUpdate(
+                                        [id],
+                                        !done,
+                                        !done
+                                          ? `${reg.participant_name} marked arrived & band given!`
+                                          : `Status reset for ${reg.participant_name}`
+                                      )
+                                    }
+                                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                                      done
+                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                        : 'bg-white text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
+                                    }`}
+                                  >
+                                    {isUpdating ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{done ? 'Arrived & Band ✓' : 'Mark & Give Band'}</span>
+                                  </button>
+                                ) : stayStatus === 'ashram' ? (
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                                    Ashram Accommodation
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+                                    Outside Accommodation
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           );
