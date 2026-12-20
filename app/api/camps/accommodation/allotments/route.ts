@@ -1,21 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { getAuthUserFromCookies, getAuthUserFromRequest } from '@/lib/supabase/admin';
-import { isCampManagerialUser } from '@/lib/utils/roles';
+import { requireAccommodationAccess } from '@/lib/camps/accommodation-auth';
 
-async function requireManager(req: NextRequest, campId?: string) {
-  const sessionUser = (await getAuthUserFromRequest(req)) || (await getAuthUserFromCookies());
-  if (!sessionUser?.id) {
-    return { error: NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 }) };
-  }
-  const userRes = await query('SELECT role FROM users WHERE id = $1', [sessionUser.id]);
-  const campRes = campId ? await query('SELECT payment_config FROM camps WHERE id = $1', [campId]) : { rows: [] };
-  const allowedRoles = campRes.rows[0]?.payment_config?.allowed_managerial_roles;
-  if (userRes.rows.length === 0 || !isCampManagerialUser(userRes.rows[0]?.role, allowedRoles)) {
-    return { error: NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 }) };
-  }
-  return { userId: sessionUser.id };
-}
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
@@ -37,14 +24,17 @@ export async function GET(req: NextRequest) {
          LIMIT 1`,
         [registrationId]
       );
-      return NextResponse.json({ success: true, allotment: res.rows[0] || null });
+      return NextResponse.json(
+        { success: true, allotment: res.rows[0] || null },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
     }
 
     if (!campId) {
       return NextResponse.json({ success: false, error: 'campId or registrationId is required' }, { status: 400 });
     }
 
-    const auth = await requireManager(req, campId);
+    const auth = await requireAccommodationAccess(req, campId);
     if (auth.error) return auth.error;
 
     const res = await query(
@@ -59,7 +49,10 @@ export async function GET(req: NextRequest) {
       [campId]
     );
 
-    return NextResponse.json({ success: true, allotments: res.rows });
+    return NextResponse.json(
+      { success: true, allotments: res.rows },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     console.error('Error fetching allotments:', err);
     return NextResponse.json({ success: false, error: err.message || 'Internal server error' }, { status: 500 });
@@ -74,7 +67,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'campId is required' }, { status: 400 });
     }
 
-    const auth = await requireManager(req, campId);
+    const auth = await requireAccommodationAccess(req, campId);
     if (auth.error) return auth.error;
 
     if (action === 'allot_single' || action === 'allot_bulk') {
@@ -218,7 +211,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'campId and (registrationId or centerName) are required' }, { status: 400 });
     }
 
-    const auth = await requireManager(req, campId);
+    const auth = await requireAccommodationAccess(req, campId);
     if (auth.error) return auth.error;
 
     if (registrationId) {

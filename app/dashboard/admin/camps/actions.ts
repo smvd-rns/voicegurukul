@@ -4058,10 +4058,31 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
           COALESCE(ue.current_center, up.current_center) AS user_current_center,
           COALESCE(ue.center, up.center) AS user_center,
           COALESCE(ue.other_center, up.other_center) AS user_other_center,
-          COALESCE(ue.hierarchy, up.hierarchy) AS user_hierarchy
+          COALESCE(ue.hierarchy, up.hierarchy) AS user_hierarchy,
+          CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
+            'id', a.id,
+            'registration_id', a.registration_id,
+            'unit_id', a.unit_id,
+            'bed_label', a.bed_label,
+            'center_name', a.center_name,
+            'allotted_at', a.allotted_at,
+            'unit_name', u.unit_name,
+            'unit_type', u.unit_type,
+            'floor', u.floor,
+            'amenities', u.amenities,
+            'venue_name', v.name,
+            'venue_type', v.venue_type,
+            'location_address', v.location_address,
+            'map_url', v.map_url,
+            'contact_name', v.contact_name,
+            'contact_phone', v.contact_phone
+          ) ELSE NULL END AS accommodation_allotment
         FROM camp_registrations r
         JOIN camp_serials cs ON cs.id = r.id
         JOIN camps c ON c.id = r.camp_id
+        LEFT JOIN camp_accommodation_allotments a ON a.registration_id = r.id
+        LEFT JOIN camp_accommodation_units u ON u.id = a.unit_id
+        LEFT JOIN camp_accommodation_venues v ON v.id = u.venue_id
         LEFT JOIN users_by_email ue ON r.email IS NOT NULL AND r.email <> '' AND ue.norm_email = LOWER(r.email)
         LEFT JOIN users_by_phone up ON r.whatsapp IS NOT NULL AND r.whatsapp <> '' AND up.norm_phone = RIGHT(REGEXP_REPLACE(r.whatsapp, '[^0-9]', '', 'g'), 10)
         WHERE (

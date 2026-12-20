@@ -33,9 +33,14 @@ export default function CampPrasadamCard({
   const [allotment, setAllotment] = useState<any>(registration?.accommodation_allotment || null);
 
   useEffect(() => {
-    if (!registration?.id || registration?.accommodation_allotment) return;
+    if (registration?.accommodation_allotment) {
+      setAllotment(registration.accommodation_allotment);
+      return;
+    }
+    setAllotment(null);
+    if (!registration?.id) return;
     let cancelled = false;
-    fetch(`/api/camps/accommodation/allotments?registrationId=${registration.id}`)
+    fetch(`/api/camps/accommodation/allotments?registrationId=${registration.id}`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!cancelled && json?.success && json.allotment) {

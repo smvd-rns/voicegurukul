@@ -115,10 +115,17 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
   const [allotCount, setAllotCount] = useState<number>(0);
   const [allowOverfill, setAllowOverfill] = useState(false);
 
-  // Devotee allotment filters
+  // Batch / Camp filter (shared across Center-wise, Allocated, Devotee-wise, and top counts)
+  const [selectedBatch, setSelectedBatch] = useState<string>('all');
+
+  // Devotee allotment filters & multi-select
   const [devoteeSearch, setDevoteeSearch] = useState('');
   const [devoteeStatusFilter, setDevoteeStatusFilter] = useState<'all' | 'unallotted' | 'allotted'>('unallotted');
+  const [devoteeTempleFilter, setDevoteeTempleFilter] = useState('all');
   const [devoteeCenterFilter, setDevoteeCenterFilter] = useState('all');
+  const [selectedDevoteeIds, setSelectedDevoteeIds] = useState<string[]>([]);
+  const [bulkUnitId, setBulkUnitId] = useState('');
+  const [bulkAllowOverfill, setBulkAllowOverfill] = useState(false);
 
   // Styled confirmation modal state (replaces native browser confirm())
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -133,8 +140,8 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
     try {
       const headers = await authHeaders();
       const [vRes, aRes] = await Promise.all([
-        fetch(`/api/camps/accommodation/venues?campId=${campId}`, { headers }),
-        fetch(`/api/camps/accommodation/allotments?campId=${campId}`, { headers }),
+        fetch(`/api/camps/accommodation/venues?campId=${campId}`, { headers, cache: 'no-store' }),
+        fetch(`/api/camps/accommodation/allotments?campId=${campId}`, { headers, cache: 'no-store' }),
       ]);
       const vJson = await vRes.json();
       const aJson = await aRes.json();
@@ -183,7 +190,43 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
     return g.includes('female') || g === 'f' ? 'female' : 'male';
   };
 
-  // Group centers with counts + allocated room/dorm breakdown
+  const getRegTemple = (r: CampRegistration) =>
+    (r.parent_temple || r.current_temple || '').trim();
+
+  const getRegCamp = (r: CampRegistration) =>
+    (r.camp_track || '').trim();
+
+  const uniqueCamps = useMemo(
+    () => Array.from(new Set(activeRegs.map(getRegCamp).filter(Boolean))).sort(),
+    [activeRegs]
+  );
+
+  const batchStats = useMemo(() => {
+    const map = new Map<string, { batch: string; total: number; allotted: number }>();
+    for (const r of activeRegs) {
+      const b = getRegCamp(r) || 'Default Batch';
+      const cur = map.get(b) || { batch: b, total: 0, allotted: 0 };
+      cur.total++;
+      if (r.id && allotmentByRegId.has(r.id)) cur.allotted++;
+      map.set(b, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => a.batch.localeCompare(b.batch));
+  }, [activeRegs, allotmentByRegId]);
+
+  const batchRegs = useMemo(
+    () =>
+      selectedBatch === 'all'
+        ? activeRegs
+        : activeRegs.filter((r) => (getRegCamp(r) || 'Default Batch') === selectedBatch),
+    [activeRegs, selectedBatch]
+  );
+
+  const batchAllottedCount = useMemo(
+    () => batchRegs.filter((r) => r.id && allotmentByRegId.has(r.id)).length,
+    [batchRegs, allotmentByRegId]
+  );
+
+  // Group centers with counts + allocated room/dorm breakdown (scoped to selectedBatch)
   const centerSummaries = useMemo(() => {
     const map = new Map<string, {
       center: string;
@@ -194,7 +237,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
       allocatedUnits: Record<string, { unitId: string; label: string; count: number }>;
     }>();
     const q = centerSearch.trim().toLowerCase();
-    for (const r of activeRegs) {
+    for (const r of batchRegs) {
       if (centerGenderFilter !== 'all' && getRegGender(r) !== centerGenderFilter) continue;
       const regId = r.id!;
       const c = getRegCenter(r);
@@ -216,7 +259,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
       map.set(c, cur);
     }
     return Array.from(map.values()).sort((a, b) => b.pending - a.pending || a.center.localeCompare(b.center));
-  }, [activeRegs, centerGenderFilter, centerSearch, allotmentByRegId]);
+  }, [batchRegs, centerGenderFilter, centerSearch, allotmentByRegId]);
 
   const allocatedCentersList = useMemo(
     () => centerSummaries.filter((c) => c.allotted > 0),
@@ -236,25 +279,33 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
     }
   }, [selectedCenter, selectedCenterSummary?.pending]);
 
-  const uniqueCenters = useMemo(
-    () => Array.from(new Set(activeRegs.map(getRegCenter))).sort(),
-    [activeRegs]
+  const uniqueTemples = useMemo(
+    () => Array.from(new Set(batchRegs.map(getRegTemple).filter(Boolean))).sort(),
+    [batchRegs]
   );
+
+  const uniqueCenters = useMemo(() => {
+    const regs = devoteeTempleFilter === 'all'
+      ? batchRegs
+      : batchRegs.filter((r) => getRegTemple(r) === devoteeTempleFilter);
+    return Array.from(new Set(regs.map(getRegCenter))).sort();
+  }, [batchRegs, devoteeTempleFilter]);
 
   const filteredDevotees = useMemo(() => {
     const q = devoteeSearch.trim().toLowerCase();
-    return activeRegs.filter((r) => {
+    return batchRegs.filter((r) => {
       const has = r.id ? allotmentByRegId.has(r.id) : false;
       if (devoteeStatusFilter === 'unallotted' && has) return false;
       if (devoteeStatusFilter === 'allotted' && !has) return false;
+      if (devoteeTempleFilter !== 'all' && getRegTemple(r) !== devoteeTempleFilter) return false;
       if (devoteeCenterFilter !== 'all' && getRegCenter(r) !== devoteeCenterFilter) return false;
       if (q) {
-        const hay = `${r.participant_name} ${r.whatsapp} ${getRegCenter(r)}`.toLowerCase();
+        const hay = `${r.participant_name} ${r.whatsapp} ${getRegCenter(r)} ${getRegTemple(r)} ${getRegCamp(r)}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [activeRegs, allotmentByRegId, devoteeStatusFilter, devoteeCenterFilter, devoteeSearch]);
+  }, [batchRegs, allotmentByRegId, devoteeStatusFilter, devoteeTempleFilter, devoteeCenterFilter, devoteeSearch]);
 
   const venueById = useMemo(() => new Map(venues.map((v) => [v.id, v])), [venues]);
 
@@ -278,7 +329,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
       setShowVenueForm(false);
       setEditingVenueId(null);
       setVenueForm({ name: '', venueType: 'hostel', locationAddress: '', mapUrl: '', contactName: '', contactPhone: '', genderPolicy: 'mixed', notes: '' });
-      fetchAll();
+      await fetchAll();
     } catch (err: any) {
       toast.error(err.message || 'Failed to add venue');
     } finally {
@@ -307,7 +358,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
       toast.success(isEdit ? 'Room/Dorm updated' : unitForm.mode === 'bulk' ? `Created ${json.count} rooms/units` : 'Unit added');
       setUnitModalVenueId(null);
       setEditingUnitId(null);
-      fetchAll();
+      await fetchAll();
     } catch (err: any) {
       toast.error(err.message || 'Failed to save rooms/units');
     } finally {
@@ -329,7 +380,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
           const json = await res.json();
           if (!json.success) throw new Error(json.error);
           toast.success('Venue removed');
-          fetchAll();
+          await fetchAll();
         } catch (err: any) {
           toast.error(err.message || 'Failed to delete venue');
         }
@@ -346,7 +397,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
       const json = await res.json();
       if (!json.success) throw new Error(json.error);
       toast.success('Unit removed');
-      fetchAll();
+      await fetchAll();
     } catch (err: any) {
       toast.error(err.message || 'Failed to delete unit');
     }
@@ -381,7 +432,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
         `Allotted ${json.allottedCount} devotees${json.skippedCount > 0 ? ` (${json.skippedCount} remaining — select more rooms)` : ''}`
       );
       setSelectedUnitIds([]);
-      fetchAll();
+      await fetchAll();
     } catch (err: any) {
       toast.error(err.message || 'Allotment failed');
     } finally {
@@ -404,7 +455,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
           const json = await res.json();
           if (!json.success) throw new Error(json.error);
           toast.success('Center allotment cleared');
-          fetchAll();
+          await fetchAll();
         } catch (err: any) {
           toast.error(err.message || 'Failed to clear center allotment');
         }
@@ -430,9 +481,69 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
         if (!json.success) throw new Error(json.error);
         toast.success('Room/Dormitory allotted');
       }
-      fetchAll();
+      await fetchAll();
     } catch (err: any) {
       toast.error(err.message || 'Failed to update allotment');
+    }
+  };
+
+  const visibleDevotees = useMemo(() => filteredDevotees.slice(0, 100), [filteredDevotees]);
+  const visibleDevoteeIds = useMemo(
+    () => visibleDevotees.map((r) => r.id).filter(Boolean) as string[],
+    [visibleDevotees]
+  );
+  const allVisibleSelected =
+    visibleDevoteeIds.length > 0 && visibleDevoteeIds.every((id) => selectedDevoteeIds.includes(id));
+
+  const toggleDevoteeSelect = (id: string) => {
+    setSelectedDevoteeIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleDevoteeIds);
+      setSelectedDevoteeIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedDevoteeIds((prev) => Array.from(new Set([...prev, ...visibleDevoteeIds])));
+    }
+  };
+
+  const handleBulkDevoteeAllot = async () => {
+    if (selectedDevoteeIds.length === 0) {
+      toast.error('Select at least one devotee');
+      return;
+    }
+    if (!bulkUnitId) {
+      toast.error('Select a room or dormitory');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch('/api/camps/accommodation/allotments', {
+        method: 'POST',
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: 'allot_bulk',
+          campId,
+          registrationIds: selectedDevoteeIds,
+          unitId: bulkUnitId,
+          allowOverfill: bulkAllowOverfill,
+        }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      toast.success(
+        `Allotted ${json.allottedCount} devotee(s)${json.skippedCount > 0 ? ` (${json.skippedCount} skipped — room full)` : ''}`
+      );
+      setSelectedDevoteeIds([]);
+      setBulkUnitId('');
+      await fetchAll();
+    } catch (err: any) {
+      toast.error(err.message || 'Bulk allotment failed');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -463,56 +574,105 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
   return (
     <div className="space-y-4">
       {/* Top Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: 'center', label: 'Center-wise Allotment', icon: Building2 },
-            { id: 'allocated', label: `Allocated Centers (${allocatedCentersList.length})`, icon: CheckCircle2 },
-            { id: 'devotee', label: 'Devotee-wise', icon: Users },
-            { id: 'venues', label: `Venues & Rooms (${units.length})`, icon: Hotel },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubView(t.id as any)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-                  subView === t.id
-                    ? 'bg-teal-800 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'center', label: 'Center-wise Allotment', icon: Building2 },
+              { id: 'allocated', label: `Allocated Centers (${allocatedCentersList.length})`, icon: CheckCircle2 },
+              { id: 'devotee', label: 'Devotee-wise', icon: Users },
+              { id: 'venues', label: `Venues & Rooms (${units.length})`, icon: Hotel },
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubView(t.id as any)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                    subView === t.id
+                      ? 'bg-teal-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-900 font-bold border border-teal-200 whitespace-nowrap">
+              Allotted{selectedBatch !== 'all' ? ` · ${selectedBatch}` : ''}: {batchAllottedCount} / {batchRegs.length}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 font-bold border border-amber-200 whitespace-nowrap">
+              Beds{selectedBatch !== 'all' ? ` · ${selectedBatch}` : ''}: {batchAllottedCount} / {totalCapacity}
+            </span>
+            <button
+              type="button"
+              onClick={handleExportRoomingList}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Excel
+            </button>
+            <button
+              type="button"
+              onClick={fetchAll}
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+              title="Refresh"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-900 font-bold border border-teal-200">
-            Allotted: {totalAllotted} / {activeRegs.length}
-          </span>
-          <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 font-bold border border-amber-200">
-            Beds: {totalAllotted} / {totalCapacity}
-          </span>
-          <button
-            type="button"
-            onClick={handleExportRoomingList}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" /> Excel
-          </button>
-          <button
-            type="button"
-            onClick={fetchAll}
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-            title="Refresh"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+        {batchStats.length > 1 && (
+          <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2">
+            <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-400 shrink-0">
+              Batches:
+            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedBatch('all')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedBatch === 'all'
+                    ? 'bg-slate-800 text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                All ({totalAllotted}/{activeRegs.length})
+              </button>
+              {batchStats.map((b) => {
+                const active = selectedBatch === b.batch;
+                return (
+                  <button
+                    key={b.batch}
+                    type="button"
+                    onClick={() => setSelectedBatch(active ? 'all' : b.batch)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-teal-700 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{b.batch}</span>
+                    <span className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold ${
+                      active
+                        ? 'bg-teal-900/50 text-teal-50'
+                        : b.allotted > 0
+                          ? 'bg-teal-100 text-teal-800'
+                          : 'bg-white text-slate-500'
+                    }`}>
+                      {b.allotted}/{b.total}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -1025,7 +1185,7 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                placeholder="Search devotee name, phone, center..."
+                placeholder="Search devotee name, phone, temple, center, camp..."
                 value={devoteeSearch}
                 onChange={(e) => setDevoteeSearch(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs"
@@ -1040,6 +1200,21 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
               <option value="allotted">Allotted Only</option>
               <option value="all">All Devotees</option>
             </select>
+            {uniqueTemples.length > 0 && (
+              <select
+                value={devoteeTempleFilter}
+                onChange={(e) => {
+                  setDevoteeTempleFilter(e.target.value);
+                  setDevoteeCenterFilter('all');
+                }}
+                className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-bold max-w-[180px]"
+              >
+                <option value="all">All Temples</option>
+                {uniqueTemples.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            )}
             <select
               value={devoteeCenterFilter}
               onChange={(e) => setDevoteeCenterFilter(e.target.value)}
@@ -1050,20 +1225,131 @@ export default function CampAccommodationAllotmentBoard({ campId, registrations 
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
+            {uniqueCamps.length > 0 && (
+              <select
+                value={selectedBatch}
+                onChange={(e) => setSelectedBatch(e.target.value)}
+                className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-bold max-w-[180px]"
+              >
+                <option value="all">All Camps</option>
+                {uniqueCamps.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            )}
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <div className="flex items-center gap-3">
+              {visibleDevoteeIds.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisible}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                  />
+                  <span>Select all visible ({visibleDevoteeIds.length})</span>
+                </label>
+              )}
+              <span>
+                Showing <strong className="text-slate-700">{visibleDevotees.length}</strong> of{' '}
+                <strong className="text-slate-700">{filteredDevotees.length}</strong> matching devotees
+              </span>
+            </div>
+            {(devoteeSearch || devoteeTempleFilter !== 'all' || devoteeCenterFilter !== 'all' || selectedBatch !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDevoteeSearch('');
+                  setDevoteeTempleFilter('all');
+                  setDevoteeCenterFilter('all');
+                  setSelectedBatch('all');
+                }}
+                className="text-teal-700 font-bold hover:underline cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+
+          {selectedDevoteeIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-teal-50 border border-teal-200">
+              <span className="text-xs font-extrabold text-teal-900">
+                {selectedDevoteeIds.length} devotee{selectedDevoteeIds.length > 1 ? 's' : ''} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={bulkUnitId}
+                  onChange={(e) => setBulkUnitId(e.target.value)}
+                  className="px-3 py-1.5 border border-teal-300 rounded-xl text-xs font-bold bg-white sm:w-64"
+                >
+                  <option value="">-- Select Room / Dormitory --</option>
+                  {units.map((u) => {
+                    const v = venueById.get(u.venue_id);
+                    const free = Math.max(0, u.capacity - u.occupied_count);
+                    return (
+                      <option key={u.id} value={u.id}>
+                        {v?.name} · {u.unit_name} ({free} free)
+                      </option>
+                    );
+                  })}
+                </select>
+                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={bulkAllowOverfill}
+                    onChange={(e) => setBulkAllowOverfill(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 cursor-pointer"
+                  />
+                  <span>Allow Overfill</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={saving || !bulkUnitId}
+                  onClick={handleBulkDevoteeAllot}
+                  className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {saving ? 'Allotting...' : 'Allot Room'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDevoteeIds([])}
+                  className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-100">
-            {filteredDevotees.slice(0, 100).map((r) => {
+            {visibleDevotees.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-400">No devotees match the selected filters.</p>
+            ) : visibleDevotees.map((r) => {
               const cur = r.id ? allotmentByRegId.get(r.id) : undefined;
+              const temple = getRegTemple(r);
+              const campTrack = getRegCamp(r);
+              const isSelected = Boolean(r.id && selectedDevoteeIds.includes(r.id));
               return (
-                <div key={r.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-slate-900 truncate">
-                      {r.participant_name} <span className="font-normal text-slate-400">· {r.gender}</span>
-                    </p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {getRegCenter(r)} · {r.whatsapp} · Stay: {r.accommodation || '—'}
-                    </p>
+                <div key={r.id} className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${isSelected ? 'bg-teal-50/40 px-2 rounded-xl' : ''}`}>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {r.id && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => r.id && toggleDevoteeSelect(r.id)}
+                        className="mt-1 w-3.5 h-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">
+                        {r.participant_name} <span className="font-normal text-slate-400">· {r.gender}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {temple ? `${temple} · ` : ''}{getRegCenter(r)}{campTrack ? ` · ${campTrack}` : ''} · {r.whatsapp} · Stay: {r.accommodation || '—'}
+                      </p>
+                    </div>
                   </div>
                   <select
                     value={cur?.unit_id || ''}
