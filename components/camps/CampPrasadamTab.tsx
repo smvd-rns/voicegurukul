@@ -280,6 +280,87 @@ export default function CampPrasadamTab({
     }
   }, [selectedTemple, availableCenters, selectedCenter]);
 
+  // Dynamic facet counts per Track / Temple / Center respecting active date, meal, status, search & other filters
+  const filterCounts = useMemo(() => {
+    const trackCounts = new Map<string, number>();
+    const templeCounts = new Map<string, number>();
+    const centerCounts = new Map<string, number>();
+
+    const matchesBase = (d: any) => {
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const matchName = (d.name || '').toLowerCase().includes(q);
+        const matchPhone = (d.phone || '').includes(q);
+        const matchToken = String(d.token || '').includes(q);
+        const matchCenter = (d.center || '').toLowerCase().includes(q);
+        const matchTemple = (d.temple || '').toLowerCase().includes(q);
+        const matchTrack = (d.track || '').toLowerCase().includes(q);
+        if (!matchName && !matchPhone && !matchToken && !matchCenter && !matchTemple && !matchTrack) {
+          return false;
+        }
+      }
+
+      if (selectedDate && selectedDate !== 'all') {
+        const dayMatrix = d.dateMatrix?.find((m: any) => m.date === selectedDate || m.rawDate === selectedDate);
+        if (!dayMatrix) return false;
+
+        if (selectedMeal !== 'all') {
+          const mealObj =
+            selectedMeal === 'Breakfast'
+              ? dayMatrix.breakfast
+              : selectedMeal === 'Lunch'
+              ? dayMatrix.lunch
+              : selectedMeal === 'Dinner'
+              ? dayMatrix.dinner
+              : dayMatrix.milk;
+
+          if (!mealObj || !mealObj.eligible) return false;
+          if (selectedStatus === 'TAKEN' && !mealObj.punched) return false;
+          if (selectedStatus === 'NOT_TAKEN' && mealObj.punched) return false;
+        } else {
+          if (selectedStatus === 'TAKEN') {
+            const hasAnyTaken =
+              (dayMatrix.breakfast.eligible && dayMatrix.breakfast.punched) ||
+              (dayMatrix.lunch.eligible && dayMatrix.lunch.punched) ||
+              (dayMatrix.dinner.eligible && dayMatrix.dinner.punched) ||
+              (dayMatrix.milk?.eligible && dayMatrix.milk?.punched);
+            if (!hasAnyTaken) return false;
+          } else if (selectedStatus === 'NOT_TAKEN') {
+            const hasAnyNotTaken =
+              (dayMatrix.breakfast.eligible && !dayMatrix.breakfast.punched) ||
+              (dayMatrix.lunch.eligible && !dayMatrix.lunch.punched) ||
+              (dayMatrix.dinner.eligible && !dayMatrix.dinner.punched) ||
+              (dayMatrix.milk?.eligible && !dayMatrix.milk?.punched);
+            if (!hasAnyNotTaken) return false;
+          }
+        }
+      } else {
+        if (selectedStatus === 'TAKEN' && d.takenCount === 0) return false;
+        if (selectedStatus === 'NOT_TAKEN' && d.takenCount >= d.eligibleCount) return false;
+      }
+      return true;
+    };
+
+    devotees.forEach((d) => {
+      if (!matchesBase(d)) return;
+      const mTrack = selectedTrack === 'all' || d.track === selectedTrack;
+      const mTemple = selectedTemple === 'all' || d.temple === selectedTemple;
+      const mCenter = selectedCenter === 'all' || d.center === selectedCenter;
+
+      if (mTemple && mCenter && d.track) {
+        trackCounts.set(d.track, (trackCounts.get(d.track) || 0) + 1);
+      }
+      if (mTrack && mCenter && d.temple) {
+        templeCounts.set(d.temple, (templeCounts.get(d.temple) || 0) + 1);
+      }
+      if (mTrack && mTemple && d.center) {
+        centerCounts.set(d.center, (centerCounts.get(d.center) || 0) + 1);
+      }
+    });
+
+    return { trackCounts, templeCounts, centerCounts };
+  }, [devotees, searchQuery, selectedDate, selectedMeal, selectedStatus, selectedTrack, selectedTemple, selectedCenter]);
+
   // Filtered Kitchen Tally Rows
   const filteredKitchenTally = useMemo(() => {
     return kitchenTally.filter((row) => {
@@ -1437,7 +1518,7 @@ export default function CampPrasadamTab({
                   <option value="all">All Tracks ({filterOptions.tracks.length})</option>
                   {filterOptions.tracks.map((t) => (
                     <option key={t} value={t}>
-                      {t}
+                      {t} ({filterCounts.trackCounts.get(t) || 0})
                     </option>
                   ))}
                 </select>
@@ -1456,7 +1537,7 @@ export default function CampPrasadamTab({
                   <option value="all">All Temples ({filterOptions.temples.length})</option>
                   {filterOptions.temples.map((t) => (
                     <option key={t} value={t}>
-                      {t}
+                      {t} ({filterCounts.templeCounts.get(t) || 0})
                     </option>
                   ))}
                 </select>
@@ -1475,7 +1556,7 @@ export default function CampPrasadamTab({
                   <option value="all">All Centers ({availableCenters.length})</option>
                   {availableCenters.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {c} ({filterCounts.centerCounts.get(c) || 0})
                     </option>
                   ))}
                 </select>
