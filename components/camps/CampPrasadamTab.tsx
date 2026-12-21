@@ -1653,6 +1653,7 @@ export default function CampPrasadamTab({
                         const isPunched = mealData.punched;
                         const timeStr = mealData.punchedAt
                           ? new Date(mealData.punchedAt).toLocaleTimeString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
                               hour: '2-digit',
                               minute: '2-digit',
                               second: '2-digit',

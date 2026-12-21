@@ -5132,7 +5132,12 @@ export async function verifyAndPunchMealPassAction(data: {
       try {
         const d = new Date(alreadyServedTime);
         if (!isNaN(d.getTime())) {
-          timeFormatted = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          timeFormatted = d.toLocaleTimeString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }).toUpperCase();
           secondsAgo = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
         }
       } catch {

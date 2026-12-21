@@ -925,7 +925,7 @@ export default function AdminCampQrScannerModal({
           setExtraGuestsServed(res.extraServed);
         }
 
-        const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const timeStr = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
         const newEntry = {
           id: res.attendee?.id || Math.random().toString(),
           name: res.attendee?.name || 'Devotee Attendee',
@@ -1041,7 +1041,7 @@ export default function AdminCampQrScannerModal({
           window.dispatchEvent(new CustomEvent('camp-attendance-updated'));
         }
 
-        const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const timeStr = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
 
         setRecentScans((prev) => [
           {
