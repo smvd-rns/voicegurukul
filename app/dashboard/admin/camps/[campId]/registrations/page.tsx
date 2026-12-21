@@ -20,6 +20,9 @@ import { Camp, CampRegistration, CampRefundRequest } from '@/types';
 import CampPrasadamCard from '@/components/camps/CampPrasadamCard';
 import AdminCampQrScannerModal from '@/components/camps/AdminCampQrScannerModal';
 import CampPrasadamTab from '@/components/camps/CampPrasadamTab';
+import CampJourneyPrasadamAdminTab from '@/components/camps/CampJourneyPrasadamAdminTab';
+import { getJourneyPrasadamOrdersAction } from '@/app/dashboard/admin/camps/journey-prasadam-actions';
+import { JourneyPrasadamOrder } from '@/lib/camps/journey-prasadam-types';
 import CampAccommodationTab from '@/components/camps/CampAccommodationTab';
 import CampFinancialAuditTab from '@/components/camps/CampFinancialAuditTab';
 import SuperAdminPassTransferModal from '@/components/camps/SuperAdminPassTransferModal';
@@ -71,6 +74,7 @@ export default function CampRegistrationsAdminPage() {
 
   const [camp, setCamp] = useState<Camp | null>(null);
   const [registrations, setRegistrations] = useState<CampRegistration[]>([]);
+  const [journeyPrasadamOrders, setJourneyPrasadamOrders] = useState<JourneyPrasadamOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,13 +82,14 @@ export default function CampRegistrationsAdminPage() {
   const [userAccess, setUserAccess] = useState<{
     loaded: boolean;
     isSuperAdmin: boolean;
-    permission: 'super_admin' | 'attendance' | 'refunds' | 'prasadam' | 'both' | 'scan_pass' | 'payment_approvals' | null;
+    permission: 'super_admin' | 'attendance' | 'refunds' | 'prasadam' | 'both' | 'scan_pass' | 'payment_approvals' | 'journey_prasadam' | null;
     permissions: string[];
     canAttendance: boolean;
     canRefunds: boolean;
     canPrasadam: boolean;
     canScan: boolean;
     canPaymentApprovals: boolean;
+    canJourneyPrasadam: boolean;
   }>({
     loaded: false,
     isSuperAdmin: false,
@@ -95,6 +100,7 @@ export default function CampRegistrationsAdminPage() {
     canPrasadam: false,
     canScan: false,
     canPaymentApprovals: false,
+    canJourneyPrasadam: false,
   });
 
   // Filters
@@ -139,7 +145,7 @@ export default function CampRegistrationsAdminPage() {
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
   // Top View Switcher: 'registrations' vs 'batches' vs 'refunds' vs 'prasadam' vs 'accommodation' vs 'pocs' vs 'financial_audit'
-  const [activeView, setActiveView] = useState<'registrations' | 'batches' | 'refunds' | 'prasadam' | 'accommodation' | 'pocs' | 'financial_audit'>('registrations');
+  const [activeView, setActiveView] = useState<'registrations' | 'batches' | 'refunds' | 'prasadam' | 'journey_prasadam' | 'accommodation' | 'pocs' | 'financial_audit'>('registrations');
   const [refundRequests, setRefundRequests] = useState<CampRefundRequest[]>([]);
   const [loadingRefunds, setLoadingRefunds] = useState(false);
   const [campPocs, setCampPocs] = useState<any[]>([]);
@@ -449,6 +455,7 @@ export default function CampRegistrationsAdminPage() {
       const canPrasadam = isSuper || !!accessRes.canPrasadam;
       const canScan = isSuper || !!accessRes.canScan;
       const canPaymentApprovals = isSuper || !!(accessRes as any).canPaymentApprovals;
+      const canJourneyPrasadam = isSuper || !!(accessRes as any).canJourneyPrasadam;
 
       setUserAccess({
         loaded: true,
@@ -460,10 +467,11 @@ export default function CampRegistrationsAdminPage() {
         canPrasadam,
         canScan,
         canPaymentApprovals,
+        canJourneyPrasadam,
       });
 
       // If user has no access or only scan_pass, redirect to staff duty desk
-      if (!isSuper && !canAttendance && !canRefunds && !canPrasadam && !canPaymentApprovals) {
+      if (!isSuper && !canAttendance && !canRefunds && !canPrasadam && !canPaymentApprovals && !canJourneyPrasadam) {
         router.replace('/dashboard/camp?tab=staff');
         return;
       }
@@ -477,6 +485,8 @@ export default function CampRegistrationsAdminPage() {
       // Automatically initialize allowed activeView
       if (initialViewParam === 'accommodation') {
         setActiveView('accommodation');
+      } else if (initialViewParam === 'journey_prasadam' && canJourneyPrasadam) {
+        setActiveView('journey_prasadam');
       } else if (initialViewParam === 'prasadam' && canPrasadam) {
         setActiveView('prasadam');
       } else if (initialViewParam === 'refunds' && canRefunds) {
@@ -485,6 +495,8 @@ export default function CampRegistrationsAdminPage() {
         setActiveView('registrations');
       } else if (canAttendance || canPaymentApprovals) {
         setActiveView('registrations');
+      } else if (canJourneyPrasadam) {
+        setActiveView('journey_prasadam');
       } else if (canPrasadam) {
         setActiveView('prasadam');
       } else if (canRefunds) {
@@ -501,6 +513,15 @@ export default function CampRegistrationsAdminPage() {
         } else if (res.error) {
           setError(res.error);
         }
+      }
+      if (canAttendance || canPaymentApprovals) {
+        getJourneyPrasadamOrdersAction(campId)
+          .then((jpRes) => {
+            if (jpRes.success && jpRes.orders) {
+              setJourneyPrasadamOrders(jpRes.orders);
+            }
+          })
+          .catch(() => {});
       }
 
       // 4. Fetch Refund Requests (only if super admin or refunds permission)
@@ -1780,12 +1801,59 @@ export default function CampRegistrationsAdminPage() {
       }
     });
 
+    // Append Journey Prasadam Razorpay orders into Transactions & Batches (clearly marked)
+    journeyPrasadamOrders.forEach((jp) => {
+      const baseAmt = Number(jp.base_amount || 0);
+      const surchargeAmt = Number(jp.surcharge_amount || 0);
+      const totalPaid = Number(jp.total_paid || baseAmt + surchargeAmt);
+      const jpItems = Array.isArray(jp.items) ? jp.items : [];
+      const key = `jp_${jp.id}`;
+      map.set(key, {
+        batchId: key,
+        key,
+        paymentMethod: 'RAZORPAY',
+        isRazorpay: true,
+        isItt: false,
+        isIdt: false,
+        isDiscountOrFree: false,
+        isJourneyPrasadam: true,
+        status: jp.payment_status === 'completed' ? 'completed' : 'processing',
+        createdAt: jp.created_at,
+        transactionDate: jp.created_at,
+        transactionRef: jp.razorpay_payment_id || jp.razorpay_order_id || '',
+        paymentId: jp.razorpay_payment_id || undefined,
+        orderId: jp.razorpay_order_id || undefined,
+        pocName: jp.poc_name,
+        pocContact: jp.phone,
+        centerName: jp.center_name || 'Journey Prasadam',
+        parentTemple: `${jp.slot_date} • ${jp.slot_time}`,
+        totalAmount: baseAmt,
+        discountAmount: 0,
+        gatewaySurcharge: surchargeAmt,
+        grossPaidAmount: totalPaid,
+        attendeesCount: jp.total_meal_count || 0,
+        totalRegisteredCount: jp.total_meal_count || 0,
+        refundAmount: 0,
+        refundStatus: null,
+        attendees: jpItems.map((it, idx) => ({
+          id: `${jp.id}_${idx}`,
+          name: `${it.quantity}× ${it.name} (Journey Prasadam)`,
+          whatsapp: jp.phone,
+          track: `${jp.slot_date} • ${jp.slot_time}`,
+          amount: Number(it.subtotal || 0),
+          discount: 0,
+          isCancelled: false,
+          status: jp.payment_status,
+        })),
+      });
+    });
+
     return Array.from(map.values()).sort((a, b) => {
       if (a.status === 'processing' && b.status !== 'processing') return -1;
       if (b.status === 'processing' && a.status !== 'processing') return 1;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [registrations, refundRequests]);
+  }, [registrations, refundRequests, journeyPrasadamOrders]);
 
   const filteredBatches = useMemo(() => {
     return transferBatches.filter(b => {
@@ -2323,6 +2391,20 @@ export default function CampRegistrationsAdminPage() {
               <Utensils className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
               <span className="sm:hidden">Prasadam</span>
               <span className="hidden sm:inline">Prasadam Logs &amp; Kitchen Tally</span>
+            </button>
+          )}
+
+          {(userAccess.isSuperAdmin || userAccess.canJourneyPrasadam) && (
+            <button
+              type="button"
+              onClick={() => setActiveView('journey_prasadam')}
+              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${activeView === 'journey_prasadam'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+            >
+              <Utensils className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
+              <span>Journey Prasadam</span>
             </button>
           )}
 
@@ -3958,6 +4040,19 @@ export default function CampRegistrationsAdminPage() {
           />
         )}
 
+        {/* VIEW 3b: JOURNEY PRASADAM COUNTER & SETTINGS */}
+        {activeView === 'journey_prasadam' && (userAccess.isSuperAdmin || userAccess.canJourneyPrasadam) && (
+          <CampJourneyPrasadamAdminTab
+            campId={campId}
+            campTitle={camp?.title}
+            canManageSettings={userAccess.isSuperAdmin || userAccess.canJourneyPrasadam}
+            isSuperAdmin={userAccess.isSuperAdmin}
+            onOrderDeleted={(deletedId) => {
+              setJourneyPrasadamOrders((prev) => prev.filter((o) => o.id !== deletedId));
+            }}
+          />
+        )}
+
         {/* VIEW: ACCOMMODATION & HOUSING MANAGEMENT */}
         {activeView === 'accommodation' && (
           <CampAccommodationTab
@@ -4774,8 +4869,13 @@ export default function CampRegistrationsAdminPage() {
 
                               {/* Center & Payer / POC */}
                               <td className="py-2 px-2.5">
-                                <div className="font-extrabold text-slate-900 text-xs leading-tight">
-                                  {b.centerName}
+                                <div className="font-extrabold text-slate-900 text-xs leading-tight flex items-center gap-1.5 flex-wrap">
+                                  <span>{b.centerName}</span>
+                                  {b.isJourneyPrasadam && (
+                                    <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500 text-white border border-amber-600 shadow-2xs">
+                                      JOURNEY PRASADAM
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] text-slate-700 font-semibold flex items-center gap-1 mt-0.5">
                                   <span className="text-slate-400 font-normal">Payer / POC:</span>

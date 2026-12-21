@@ -46,7 +46,8 @@ export async function ensureRegistrationDeskSchema() {
         'prasadam',
         'payment_approvals',
         'spot_registration',
-        'registration_desk'
+        'registration_desk',
+        'journey_prasadam'
       ))
     `);
 

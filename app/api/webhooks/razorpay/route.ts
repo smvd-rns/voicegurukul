@@ -69,6 +69,32 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: true, message: 'No order_id, ignored' });
       }
 
+      // Check if this belongs to Journey Prasadam
+      try {
+        const jpCheck = await query(
+          `SELECT id, total_paid, payment_status FROM public.camp_journey_prasadam_orders
+           WHERE razorpay_order_id = $1 LIMIT 1`,
+          [orderId]
+        );
+        if (jpCheck.rows.length > 0) {
+          const jpRow = jpCheck.rows[0];
+          const jpExpectedPaise = Math.round(Number(jpRow.total_paid || 0) * 100);
+          if (jpRow.payment_status !== 'completed' && paidPaise + UNDERPAY_TOLERANCE_PAISE >= jpExpectedPaise) {
+            await query(
+              `UPDATE public.camp_journey_prasadam_orders
+               SET payment_status = 'completed',
+                   razorpay_payment_id = COALESCE($2, razorpay_payment_id),
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [jpRow.id, paymentId || null]
+            );
+          }
+          return NextResponse.json({ success: true, message: 'Journey Prasadam order checked via webhook' });
+        }
+      } catch (jpErr) {
+        console.warn('Journey Prasadam webhook check warning:', jpErr);
+      }
+
       // Check if this belongs to camps
       try {
         const campOrderRes = await query(

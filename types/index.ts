@@ -794,7 +794,7 @@ export interface CampAdminAllocation {
   id: string;
   user_id: string;
   camp_id: string;
-  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk';
+  permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam';
   assigned_by?: string;
   notes?: string;
   created_at?: string;
@@ -865,6 +865,20 @@ export interface CampAuditTransaction {
   total_discount: number;
   coupon_code?: string;
   transaction_refund_amount?: number;
+  record_type?: 'camp_registration' | 'journey_prasadam';
+  journey_prasadam_details?: {
+    order_id: string;
+    center_name?: string;
+    slot_date: string;
+    slot_time: string;
+    collection_location?: string;
+    total_meal_count: number;
+    items: Array<{ itemId: string; name: string; price: number; quantity: number; subtotal: number }>;
+    is_collected: boolean;
+    collected_at?: string;
+    collected_by_name?: string;
+    custom_field_values?: Record<string, any>;
+  };
   participants: Array<{
     id: string;
     participant_name: string;

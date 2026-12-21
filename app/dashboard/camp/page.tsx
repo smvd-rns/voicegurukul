@@ -43,6 +43,8 @@ import {
 import CampPrasadamCard from '@/components/camps/CampPrasadamCard';
 import AdminCampQrScannerModal from '@/components/camps/AdminCampQrScannerModal';
 import CampDateExtensionModal from '@/components/camps/CampDateExtensionModal';
+import CampJourneyPrasadamModal from '@/components/camps/CampJourneyPrasadamModal';
+import { getEnabledJourneyPrasadamCampIdsAction } from '@/app/dashboard/admin/camps/journey-prasadam-actions';
 import SearchableSelect from '@/components/ui/SearchableSelect';
 import PhoneInputWithCountry from '@/components/ui/PhoneInputWithCountry';
 import { validatePhoneNumber } from '@/lib/utils/phone-validation';
@@ -390,6 +392,7 @@ function CampDashboardContent() {
     const canPaymentApprovals = isSuper || isBoth || allRoles.includes('payment_approvals');
     const canSpotRegistration = isSuper || isBoth || allRoles.includes('spot_registration');
     const canRegistrationDesk = isSuper || isBoth || allRoles.includes('registration_desk') || allRoles.includes('attendance');
+    const canJourneyPrasadam = isSuper || isBoth || allRoles.includes('journey_prasadam');
 
     if (isBoth) {
       return {
@@ -404,6 +407,7 @@ function CampDashboardContent() {
         canPaymentApprovals: true,
         canSpotRegistration: true,
         canRegistrationDesk: true,
+        canJourneyPrasadam: true,
       };
     }
 
@@ -413,6 +417,7 @@ function CampDashboardContent() {
       if (allRoles.includes('registration_desk') && !canAttendance) labels.push('Reg Desk');
       if (canPaymentApprovals && !labels.includes('Approvals')) labels.push('Approvals');
       if (canPrasadam && !labels.includes('Prasadam')) labels.push('Prasadam');
+      if (canJourneyPrasadam && !labels.includes('Journey Prasadam')) labels.push('Journey Prasadam');
       if (canRefunds) labels.push('Refunds');
       if (canSpotRegistration) labels.push('Spot Reg');
       if (allRoles.includes('scan_pass') && !canAttendance && !canPrasadam) labels.push('Scanner');
@@ -430,6 +435,7 @@ function CampDashboardContent() {
         canPaymentApprovals,
         canSpotRegistration,
         canRegistrationDesk,
+        canJourneyPrasadam,
       };
     }
 
@@ -523,6 +529,21 @@ function CampDashboardContent() {
           canSpotRegistration: false,
           canRegistrationDesk: true,
         };
+      case 'journey_prasadam':
+        return {
+          title: 'Journey Prasadam Incharge',
+          pill: 'Journey Prasadam',
+          badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
+          desc: 'Configure Journey Prasadam slots, meal items, collection location, custom fields, and mark orders as collected.',
+          canScan: false,
+          canAttendance: false,
+          canRefunds: false,
+          canPrasadam: false,
+          canPaymentApprovals: false,
+          canSpotRegistration: false,
+          canRegistrationDesk: false,
+          canJourneyPrasadam: true,
+        };
       case 'both':
       case 'super_admin':
       default:
@@ -538,6 +559,7 @@ function CampDashboardContent() {
           canPaymentApprovals: true,
           canSpotRegistration: true,
           canRegistrationDesk: true,
+          canJourneyPrasadam: true,
         };
     }
   };
@@ -712,6 +734,8 @@ function CampDashboardContent() {
   const [cancelDevoteeFilter, setCancelDevoteeFilter] = useState('');
   const [viewingRefundStatus, setViewingRefundStatus] = useState<{ reg: any; refund?: CampRefundRequest } | null>(null);
   const [showLookupFallback, setShowLookupFallback] = useState(false);
+  const [enabledJourneyPrasadamCampIds, setEnabledJourneyPrasadamCampIds] = useState<string[]>([]);
+  const [journeyPrasadamCamp, setJourneyPrasadamCamp] = useState<Camp | null>(null);
 
   // 1. Fetch Active Camps
   const fetchActiveCamps = async () => {
@@ -721,6 +745,13 @@ function CampDashboardContent() {
       const res = await getActiveCampsForUserAction(userData?.id || user?.id);
       if (res.success && res.camps) {
         setActiveCamps(res.camps);
+        getEnabledJourneyPrasadamCampIdsAction(res.camps.map((c: Camp) => c.id))
+          .then((jpRes) => {
+            if (jpRes.success) {
+              setEnabledJourneyPrasadamCampIds(jpRes.enabledCampIds || []);
+            }
+          })
+          .catch(() => {});
         // If camp param in URL, auto select it
         if (campParam) {
           const match = res.camps.find(c => c.slug === campParam || c.id === campParam);
@@ -3550,6 +3581,17 @@ return (
                           <Share2 className="w-4 h-4 text-emerald-700" />
                         </button>
                       </div>
+
+                      {enabledJourneyPrasadamCampIds.includes(camp.id) && (
+                        <button
+                          type="button"
+                          onClick={() => setJourneyPrasadamCamp(camp)}
+                          className="w-full py-2 px-3 bg-gradient-to-r from-amber-50 to-orange-50 hover:from-amber-100 hover:to-orange-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                        >
+                          <Utensils className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span>Journey Prasadam</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -4385,6 +4427,16 @@ return (
                           >
                             <Utensils className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                             <span className="truncate">Kitchen Tally</span>
+                          </Link>
+                        )}
+
+                        {(meta as any).canJourneyPrasadam && (
+                          <Link
+                            href={`/dashboard/admin/camps/${camp.id}/registrations?view=journey_prasadam`}
+                            className="py-1.5 sm:py-2 px-2 bg-white hover:bg-amber-50 text-amber-800 font-bold rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs flex items-center justify-center gap-1 border border-amber-300 shadow-2xs transition-all text-center"
+                          >
+                            <Utensils className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span className="truncate">Journey Prasadam</span>
                           </Link>
                         )}
 
@@ -7929,6 +7981,15 @@ return (
       eligibleBatchRegistrations={userRegistrations}
       initialSelectAll={extendModalSelectAll}
       onExtensionSuccess={fetchUserRegistrations}
+    />
+
+    {/* Journey Prasadam Booking Modal */}
+    <CampJourneyPrasadamModal
+      isOpen={Boolean(journeyPrasadamCamp)}
+      onClose={() => setJourneyPrasadamCamp(null)}
+      campId={journeyPrasadamCamp?.id || ''}
+      campTitle={journeyPrasadamCamp?.title || ''}
+      userData={userData}
     />
   </>
 );

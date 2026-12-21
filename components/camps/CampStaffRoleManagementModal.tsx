@@ -38,12 +38,12 @@ export default function CampStaffRoleManagementModal({
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
 
   const [selectedCampId, setSelectedCampId] = useState<string>(camps[0]?.id || '');
-  const [selectedPermissions, setSelectedPermissions] = useState<('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk')[]>(['attendance']);
+  const [selectedPermissions, setSelectedPermissions] = useState<('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam')[]>(['attendance']);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const togglePermission = (type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk') => {
+  const togglePermission = (type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam') => {
     if (type === 'both') {
       if (selectedPermissions.includes('both')) {
         setSelectedPermissions(['attendance']);
@@ -328,6 +328,13 @@ export default function CampStaffRoleManagementModal({
           bg: 'bg-indigo-50',
           text: 'text-indigo-900',
           border: 'border-indigo-200',
+        };
+      case 'journey_prasadam':
+        return {
+          label: 'Journey Prasadam Incharge',
+          bg: 'bg-amber-50',
+          text: 'text-amber-900',
+          border: 'border-amber-300',
         };
       case 'both':
       default:
@@ -672,6 +679,29 @@ export default function CampStaffRoleManagementModal({
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                       View arriving VOICEs &amp; participants, prasadam dates, mark check-in arrival &amp; hand over entry bands.
+                    </p>
+                  </div>
+
+                  {/* Option 4d: Journey Prasadam Incharge */}
+                  <div
+                    onClick={() => togglePermission('journey_prasadam')}
+                    className={`p-3 rounded-xl border cursor-pointer flex flex-col justify-between transition-all select-none ${
+                      selectedPermissions.includes('journey_prasadam') || selectedPermissions.includes('both')
+                        ? 'border-amber-600 bg-amber-50 text-amber-950 shadow-sm ring-1 ring-amber-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-black text-xs">
+                      <input
+                        type="checkbox"
+                        checked={selectedPermissions.includes('journey_prasadam') || selectedPermissions.includes('both')}
+                        onChange={() => {}}
+                        className="w-4 h-4 text-amber-600 rounded focus:ring-amber-500 cursor-pointer pointer-events-none"
+                      />
+                      <span>Journey Prasadam Incharge</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                      Configure slots, meal items, collection location, custom fields, and mark Journey Prasadam orders as collected.
                     </p>
                   </div>
 

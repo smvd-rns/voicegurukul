@@ -44,7 +44,7 @@ async function verifyAdminAuth() {
     'SELECT camp_id, permission_type FROM camp_admin_allocations WHERE user_id = $1',
     [user.id]
   );
-  const campAllocations = allocRes.rows as { camp_id: string; permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' }[];
+  const campAllocations = allocRes.rows as { camp_id: string; permission_type: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam' }[];
 
   if (!isHigherAdmin && campAllocations.length === 0) {
     throw new Error('Forbidden: Super Admin or Camp Coordinator privileges required');
@@ -93,7 +93,7 @@ export async function getCampsAction() {
         return {
           ...camp,
           user_permission: 'both',
-          user_permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'both']
+          user_permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'journey_prasadam', 'both']
         };
       }
       const allocs = campAllocations.filter(a => a.camp_id === camp.id);
@@ -3205,6 +3205,90 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
       transactions.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }
 
+    // Include Journey Prasadam Razorpay orders in Financial Audit (clearly tagged as journey_prasadam)
+    try {
+      const jpSql = targetCampId
+        ? `SELECT o.*, c.title AS camp_title, c.slug AS camp_slug
+           FROM public.camp_journey_prasadam_orders o
+           JOIN public.camps c ON c.id = o.camp_id
+           WHERE o.camp_id = $1 AND o.payment_status = 'completed'
+           ORDER BY o.created_at DESC`
+        : `SELECT o.*, c.title AS camp_title, c.slug AS camp_slug
+           FROM public.camp_journey_prasadam_orders o
+           JOIN public.camps c ON c.id = o.camp_id
+           WHERE o.payment_status = 'completed'
+           ORDER BY o.created_at DESC
+           LIMIT 300`;
+      const jpRes = targetCampId ? await query(jpSql, [targetCampId]) : await query(jpSql);
+      for (const jp of jpRes.rows) {
+        const baseAmt = Number(jp.base_amount || 0);
+        const surchargeAmt = Number(jp.surcharge_amount || 0);
+        const totalPaid = Number(jp.total_paid || baseAmt + surchargeAmt);
+        const mealCount = Number(jp.total_meal_count || 0);
+        const jpItems = Array.isArray(jp.items) ? jp.items : [];
+
+        transactions.push({
+          txn_id: `jp_${jp.id}`,
+          camp_id: jp.camp_id,
+          camp_title: jp.camp_title,
+          camp_slug: jp.camp_slug,
+          poc_name: jp.poc_name,
+          poc_contact: jp.phone,
+          email: jp.email || '',
+          payment_method: 'RAZORPAY',
+          payment_status: jp.payment_status || 'completed',
+          booking_status: jp.payment_status === 'completed' ? 'confirmed' : 'failed',
+          payment_id: jp.razorpay_payment_id || undefined,
+          order_id: jp.razorpay_order_id || undefined,
+          created_at: jp.created_at,
+          participant_count: mealCount,
+          gross_amount: baseAmt,
+          total_amount: baseAmt,
+          net_camp_fee: baseAmt,
+          gross_paid_amount: totalPaid,
+          gateway_surcharge: surchargeAmt,
+          total_meal_cost: baseAmt,
+          total_acc_cost: 0,
+          total_discount: 0,
+          participants: jpItems.map((it: any, idx: number) => ({
+            id: `${jp.id}_item_${idx}`,
+            participant_name: `${it.quantity}× ${it.name} (Journey Prasadam)`,
+            whatsapp: jp.phone || '',
+            camp_track: `${jp.slot_date} • ${jp.slot_time}`,
+            participant_type: 'Journey Prasadam',
+            gender: '-',
+            voice_name: jp.center_name || '',
+            total_cost: Number(it.subtotal || 0),
+            meal_cost: Number(it.subtotal || 0),
+            acc_cost: 0,
+            payment_status: jp.payment_status || 'completed',
+          })),
+          record_type: 'journey_prasadam',
+          journey_prasadam_details: {
+            order_id: jp.id,
+            center_name: jp.center_name || '',
+            slot_date: jp.slot_date,
+            slot_time: jp.slot_time,
+            collection_location: jp.collection_location || '',
+            total_meal_count: mealCount,
+            items: jpItems,
+            is_collected: Boolean(jp.is_collected),
+            collected_at: jp.collected_at || undefined,
+            collected_by_name: jp.collected_by_name || undefined,
+            custom_field_values: jp.custom_field_values || {},
+          },
+        } as any);
+
+        if (jp.payment_status === 'completed') {
+          totalGrossFee += baseAmt;
+          totalCollected += baseAmt;
+        }
+      }
+      transactions.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    } catch (jpErr) {
+      console.warn('Journey Prasadam audit query warning:', jpErr);
+    }
+
     return {
       success: true,
       transactions,
@@ -4531,8 +4615,8 @@ export async function getCampAllocationsAction(campId?: string) {
 export async function assignCampStaffAction(data: {
   userId: string;
   campId: string;
-  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk';
-  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk')[];
+  permissionType?: 'attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam';
+  permissionTypes?: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam')[];
   notes?: string;
 }) {
   try {
@@ -4543,7 +4627,7 @@ export async function assignCampStaffAction(data: {
 
     await ensureRegistrationDeskSchema();
 
-    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk')[] =
+    const typesToAssign: ('attendance' | 'refunds' | 'both' | 'scan_pass' | 'prasadam' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam')[] =
       data.permissionTypes && data.permissionTypes.length > 0
         ? data.permissionTypes
         : data.permissionType
@@ -4715,13 +4799,14 @@ export async function getCampUserAccessAction(campId: string) {
         success: true,
         isSuperAdmin: true,
         permission: 'super_admin' as const,
-        permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'registration_desk', 'both'] as string[],
+        permissions: ['attendance', 'refunds', 'prasadam', 'scan_pass', 'payment_approvals', 'spot_registration', 'registration_desk', 'journey_prasadam', 'both'] as string[],
         canAttendance: true,
         canRefunds: true,
         canPrasadam: true,
         canScan: true,
         canPaymentApprovals: true,
         canRegistrationDesk: true,
+        canJourneyPrasadam: true,
       };
     }
 
@@ -4735,10 +4820,11 @@ export async function getCampUserAccessAction(campId: string) {
     const canScan = isSuperAdmin || hasBoth || permissions.includes('scan_pass') || permissions.includes('attendance') || permissions.includes('prasadam');
     const canPaymentApprovals = isSuperAdmin || hasBoth || permissions.includes('payment_approvals');
     const canRegistrationDesk = isSuperAdmin || hasBoth || permissions.includes('registration_desk') || permissions.includes('attendance');
+    const canJourneyPrasadam = isSuperAdmin || hasBoth || permissions.includes('journey_prasadam');
 
     const primaryPermission = hasBoth
       ? 'both'
-      : (permissions[0] as 'attendance' | 'refunds' | 'prasadam' | 'scan_pass' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | null) || null;
+      : (permissions[0] as 'attendance' | 'refunds' | 'prasadam' | 'scan_pass' | 'payment_approvals' | 'spot_registration' | 'registration_desk' | 'journey_prasadam' | null) || null;
 
     return {
       success: true,
@@ -4751,6 +4837,7 @@ export async function getCampUserAccessAction(campId: string) {
       canScan,
       canPaymentApprovals,
       canRegistrationDesk,
+      canJourneyPrasadam,
     };
   } catch (error: any) {
     return {
@@ -4765,6 +4852,7 @@ export async function getCampUserAccessAction(campId: string) {
       canScan: false,
       canPaymentApprovals: false,
       canRegistrationDesk: false,
+      canJourneyPrasadam: false,
     };
   }
 }

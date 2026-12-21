@@ -663,7 +663,9 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                           ? 'bg-indigo-50/40 hover:bg-indigo-50/70 border-l-4 border-l-indigo-500'
                           : (txn as any).is_accommodation_upgrade_log
                             ? 'bg-teal-50/40 hover:bg-teal-50/70 border-l-4 border-l-teal-500'
-                            : 'hover:bg-slate-50'
+                            : txn.record_type === 'journey_prasadam'
+                              ? 'bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-l-amber-500'
+                              : 'hover:bg-slate-50'
                   }`}
                 >
                   {/* MOBILE VIEW CARD (<sm) */}
@@ -691,6 +693,11 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                           <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-0.5">
                             <CheckCircle className="w-2.5 h-2.5 text-emerald-600" />
                             <span>CONFIRMED</span>
+                          </span>
+                        )}
+                        {txn.record_type === 'journey_prasadam' && (
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500 text-white border border-amber-600 shadow-2xs">
+                            JOURNEY PRASADAM • {txn.journey_prasadam_details?.total_meal_count || txn.participant_count} MEALS
                           </span>
                         )}
                         {(txn as any).is_extension_log && (
@@ -848,6 +855,12 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
                               <span>CONFIRMED</span>
                             </span>
                           )
+                        )}
+                        {txn.record_type === 'journey_prasadam' && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white border border-amber-600 shadow-2xs">
+                            JOURNEY PRASADAM &bull; {txn.journey_prasadam_details?.total_meal_count || txn.participant_count} MEALS
+                            {txn.journey_prasadam_details?.slot_date ? ` (${txn.journey_prasadam_details.slot_date})` : ''}
+                          </span>
                         )}
                         {(txn as any).is_extension_log && (
                           <button
