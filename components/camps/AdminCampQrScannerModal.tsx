@@ -180,8 +180,15 @@ export default function AdminCampQrScannerModal({
     onClose();
   };
 
-  // Html5Qrcode instance ref
+  // Html5Qrcode instance ref + Native Android Chrome BarcodeDetector refs
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+  const nativeStreamRef = useRef<MediaStream | null>(null);
+  const nativeRafRef = useRef<number | null>(null);
+  const nativeActiveRef = useRef<boolean>(false);
+  const [antiGlareOn, setAntiGlareOn] = useState<boolean>(true);
+  const [supportsExposureControl, setSupportsExposureControl] = useState<boolean>(false);
+  const antiGlareRef = useRef<boolean>(true);
+  antiGlareRef.current = antiGlareOn;
   const cameraSwitchLockRef = useRef(false);
   const lastScannedCodeRef = useRef<string | null>(null);
   const lastScannedAtRef = useRef<number>(0);
@@ -577,8 +584,57 @@ export default function AdminCampQrScannerModal({
     }
   };
 
+  // Apply focus + anti-glare exposure compensation on a live video track (Android Chrome)
+  const applyCameraTuning = async (track: MediaStreamTrack | null | undefined, useAntiGlare: boolean) => {
+    if (!track || typeof track.getCapabilities !== 'function') return;
+    try {
+      const caps = track.getCapabilities() as any;
+      const advanced: any[] = [];
+      if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+        advanced.push({ focusMode: 'continuous' });
+      }
+      if (Array.isArray(caps?.exposureMode) && caps.exposureMode.includes('continuous')) {
+        advanced.push({ exposureMode: 'continuous' });
+      }
+      if (caps?.exposureCompensation && typeof caps.exposureCompensation.min === 'number') {
+        setSupportsExposureControl(true);
+        const minEv = caps.exposureCompensation.min;
+        const maxEv = caps.exposureCompensation.max ?? 0;
+        const targetEv = useAntiGlare ? Math.max(minEv, Math.min(maxEv, -1.0)) : Math.max(minEv, Math.min(maxEv, 0));
+        advanced.push({ exposureCompensation: targetEv });
+      }
+      if (advanced.length > 0) {
+        await track.applyConstraints({ advanced });
+      }
+    } catch {
+      // Unsupported hardware/browser constraint — safe to ignore
+    }
+  };
+
+  const handleToggleAntiGlare = async () => {
+    const next = !antiGlareOn;
+    setAntiGlareOn(next);
+    const activeTrack =
+      nativeStreamRef.current?.getVideoTracks?.()[0] ||
+      ((document.querySelector(`#${scannerContainerId} video`) as HTMLVideoElement | null)?.srcObject as MediaStream | null)
+        ?.getVideoTracks?.()[0];
+    await applyCameraTuning(activeTrack, next);
+  };
+
   // Fully release scanner + hardware so the next device can bind cleanly
   const stopCamera = async () => {
+    nativeActiveRef.current = false;
+    if (nativeRafRef.current !== null) {
+      cancelAnimationFrame(nativeRafRef.current);
+      nativeRafRef.current = null;
+    }
+    if (nativeStreamRef.current) {
+      nativeStreamRef.current.getTracks().forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+      nativeStreamRef.current = null;
+    }
+
     const scanner = html5QrCodeRef.current;
     html5QrCodeRef.current = null;
     setIsScanning(false);
@@ -618,6 +674,87 @@ export default function AdminCampQrScannerModal({
         return;
       }
 
+      const targetDeviceId = deviceIdToUse || selectedCameraId || (cameras[0]?.id ?? '');
+
+      // FAST-PATH FOR ANDROID CHROME:
+      // Use native hardware-accelerated BarcodeDetector (Google Play Services ML Kit) directly on <video>
+      // inside requestAnimationFrame — zero canvas copy, ~15-30ms decode, handles 45°-60° tilt & glare.
+      const BarcodeDetectorCtor = typeof window !== 'undefined' ? (window as any).BarcodeDetector : null;
+      if (BarcodeDetectorCtor) {
+        try {
+          const supportedFormats: string[] =
+            typeof BarcodeDetectorCtor.getSupportedFormats === 'function'
+              ? await BarcodeDetectorCtor.getSupportedFormats()
+              : ['qr_code'];
+          if (supportedFormats.includes('qr_code')) {
+            const videoConstraints: MediaTrackConstraints = targetDeviceId
+              ? { deviceId: { exact: targetDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+              : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+
+            let stream: MediaStream;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+            } catch {
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: targetDeviceId ? { deviceId: { exact: targetDeviceId } } : { facingMode: 'environment' },
+                audio: false,
+              });
+            }
+
+            nativeStreamRef.current = stream;
+            containerElem.innerHTML = '';
+            const videoEl = document.createElement('video');
+            videoEl.srcObject = stream;
+            videoEl.setAttribute('playsinline', 'true');
+            videoEl.muted = true;
+            videoEl.autoplay = true;
+            videoEl.className = 'w-full h-full object-cover';
+            containerElem.appendChild(videoEl);
+            await videoEl.play();
+
+            const track = stream.getVideoTracks()[0];
+            await applyCameraTuning(track, antiGlareRef.current);
+
+            const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+            nativeActiveRef.current = true;
+            let detecting = false;
+
+            const scanLoop = () => {
+              if (!nativeActiveRef.current) return;
+              if (videoEl.readyState >= 2 && !detecting && !isProcessingRef.current) {
+                detecting = true;
+                detector
+                  .detect(videoEl)
+                  .then((codes: any[]) => {
+                    if (nativeActiveRef.current && Array.isArray(codes) && codes.length > 0) {
+                      const rawValue = String(codes[0]?.rawValue || '').trim();
+                      if (rawValue) {
+                        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                          try { navigator.vibrate(40); } catch {}
+                        }
+                        handleExecuteScanRef.current(rawValue);
+                      }
+                    }
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    detecting = false;
+                  });
+              }
+              nativeRafRef.current = requestAnimationFrame(scanLoop);
+            };
+
+            setIsScanning(true);
+            nativeRafRef.current = requestAnimationFrame(scanLoop);
+            return;
+          }
+        } catch (nativeErr) {
+          console.warn('Native BarcodeDetector fast-path unavailable, falling back to html5-qrcode:', nativeErr);
+          await stopCamera();
+        }
+      }
+
+      // FALLBACK (iOS Safari / Firefox / browsers without native BarcodeDetector)
       const scanner = new Html5Qrcode(scannerContainerId, {
         formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
         verbose: false,
@@ -628,13 +765,23 @@ export default function AdminCampQrScannerModal({
       });
       html5QrCodeRef.current = scanner;
 
-      const targetDeviceId = deviceIdToUse || selectedCameraId || (cameras[0]?.id ?? '');
+      // Crucial: Omit qrbox entirely so 100% of the camera sensor is decoded (better tilt & distance).
+      // disableFlip: true halves CPU work per frame on non-mirrored cameras (~2x faster decoding).
+      // Request 720p + continuous autofocus for crisp detection on tilted/glare mobile passes.
+      const config: any = {
+        fps: 30,
+        disableFlip: true,
+        videoConstraints: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          ...(targetDeviceId ? { deviceId: { exact: targetDeviceId } } : { facingMode: 'environment' }),
+        },
+      };
 
-      // Crucial: Omit qrbox entirely!
-      // When qrbox is omitted, html5-qrcode decodes 100% of the camera sensor.
-      // This allows instant detection at any angle, extreme tilt (45°-60°), 360° rotation, and far/close distances.
-      const config = {
-        fps: 24, // 24 FPS scanning frequency
+      const applyAutofocus = async () => {
+        const videoEl = document.querySelector(`#${scannerContainerId} video`) as HTMLVideoElement | null;
+        const track = (videoEl?.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
+        await applyCameraTuning(track, antiGlareRef.current);
       };
 
       // Pass deviceId as a plain string — most reliable way to switch cameras in html5-qrcode
@@ -659,19 +806,22 @@ export default function AdminCampQrScannerModal({
           );
         }
         setIsScanning(true);
+        applyAutofocus();
       } catch (firstStartErr: any) {
         console.warn('First start attempt failed:', firstStartErr);
-        // Fallback: MediaTrackConstraints with exact deviceId
+        // Fallback: minimal config with deviceId constraint
+        const fallbackConfig = { fps: 30, disableFlip: true };
         if (targetDeviceId) {
           await scanner.start(
             { deviceId: { exact: targetDeviceId } },
-            config,
+            fallbackConfig,
             (decodedText) => {
               handleExecuteScanRef.current(decodedText);
             },
             () => {}
           );
           setIsScanning(true);
+          applyAutofocus();
         } else {
           throw firstStartErr;
         }
@@ -1521,6 +1671,22 @@ export default function AdminCampQrScannerModal({
                     }`}
                   >
                     <div id={scannerContainerId} className="absolute inset-0 w-full h-full" />
+
+                    {/* Anti-Glare Exposure Toggle for Bright Mobile Screens */}
+                    {isScanning && supportsExposureControl && (
+                      <button
+                        type="button"
+                        onClick={handleToggleAntiGlare}
+                        className={`absolute top-2.5 right-2.5 z-30 px-2.5 py-1 rounded-full text-[10px] font-black border backdrop-blur-md transition-all cursor-pointer shadow-md ${
+                          antiGlareOn
+                            ? 'bg-amber-500/90 text-slate-950 border-amber-300'
+                            : 'bg-slate-900/75 text-white border-slate-600'
+                        }`}
+                        title="Lowers camera exposure slightly so high-brightness mobile screens scan cleanly"
+                      >
+                        {antiGlareOn ? 'Anti-Glare: ON' : 'Anti-Glare: OFF'}
+                      </button>
+                    )}
 
                     {/* Viewfinder Target Laser — Proportionally adjusted to fit camera feed */}
                     {isScanning && (

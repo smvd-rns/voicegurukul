@@ -46,6 +46,47 @@ export function canUserModifyRegistration(params: {
   return false;
 }
 
+export const EXTENSION_ALLOWANCE_TTL_HOURS = 24;
+
+export function isExtensionAllowanceActive(reg: {
+  extension_allowed?: boolean | null;
+  extension_allowed_at?: string | Date | null;
+}): boolean {
+  if (!reg?.extension_allowed) return false;
+  if (!reg.extension_allowed_at) return false;
+  const allowedAtMs = new Date(reg.extension_allowed_at).getTime();
+  if (!Number.isFinite(allowedAtMs)) return false;
+  return Date.now() - allowedAtMs < EXTENSION_ALLOWANCE_TTL_HOURS * 60 * 60 * 1000;
+}
+
+export async function expireStaleExtensionAllowances(campId?: string) {
+  try {
+    if (campId) {
+      await query(
+        `UPDATE public.camp_registrations
+         SET extension_allowed = FALSE,
+             extension_allowed_at = NULL,
+             extension_allowed_by = NULL
+         WHERE camp_id = $1
+           AND extension_allowed = TRUE
+           AND (extension_allowed_at IS NULL OR extension_allowed_at < NOW() - INTERVAL '24 hours')`,
+        [campId]
+      );
+    } else {
+      await query(
+        `UPDATE public.camp_registrations
+         SET extension_allowed = FALSE,
+             extension_allowed_at = NULL,
+             extension_allowed_by = NULL
+         WHERE extension_allowed = TRUE
+           AND (extension_allowed_at IS NULL OR extension_allowed_at < NOW() - INTERVAL '24 hours')`
+      );
+    }
+  } catch (e) {
+    console.warn('[expireStaleExtensionAllowances] warning:', e);
+  }
+}
+
 export async function ensureCampExtensionSchema() {
   try {
     await query(`

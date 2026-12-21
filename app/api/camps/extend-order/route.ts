@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { query } from '@/lib/db';
 import { getAuthUserFromCookies, getAuthUserFromRequest } from '@/lib/supabase/admin';
-import { canUserModifyRegistration, computeCampExtensionCost, ensureCampExtensionSchema } from '@/lib/camps/extension';
+import { canUserModifyRegistration, computeCampExtensionCost, ensureCampExtensionSchema, isExtensionAllowanceActive } from '@/lib/camps/extension';
 import { getManagerAssignedLocations } from '@/app/dashboard/admin/camps/actions';
 
 export const dynamic = 'force-dynamic';
@@ -128,9 +128,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      if (!reg.extension_allowed && !isSuperAdmin) {
+      if (!isSuperAdmin && !isExtensionAllowanceActive(reg)) {
+        if (reg.extension_allowed) {
+          await query(
+            `UPDATE camp_registrations
+             SET extension_allowed = FALSE, extension_allowed_at = NULL, extension_allowed_by = NULL
+             WHERE id = $1`,
+            [reg.id]
+          );
+        }
         return NextResponse.json(
-          { success: false, error: `Date modification is not enabled for ${reg.participant_name}. Please request Super Admin approval.` },
+          {
+            success: false,
+            error: reg.extension_allowed
+              ? `The 24-hour date modification window for ${reg.participant_name} has expired. Please request Super Admin approval again.`
+              : `Date modification is not enabled for ${reg.participant_name}. Please request Super Admin approval.`,
+          },
           { status: 403 }
         );
       }

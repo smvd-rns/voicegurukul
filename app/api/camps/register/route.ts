@@ -1187,6 +1187,8 @@ export async function POST(req: NextRequest) {
           totalAmount: serverFinalTotal,
           centerName: managerAssignedCenter || managerCurrentCenter || undefined,
           templeName: managerAssignedTemple || managerCurrentTemple || undefined,
+          emailInstructions: camp.email_instructions || undefined,
+          emailLinks: camp.email_links || undefined,
         }).catch((err) => console.error('Failed to send pending transfer acknowledgment to POC:', err));
       }
     }

@@ -1218,6 +1218,8 @@ export async function sendCampTransferPendingPocEmail(params: {
     totalAmount: number;
     centerName?: string;
     templeName?: string;
+    emailInstructions?: string;
+    emailLinks?: Array<{ id?: string; title: string; url: string; type?: string }>;
 }) {
     const {
         pocEmail,
@@ -1228,7 +1230,9 @@ export async function sendCampTransferPendingPocEmail(params: {
         transactionRef,
         totalAmount,
         centerName,
-        templeName
+        templeName,
+        emailInstructions,
+        emailLinks = [],
     } = params;
 
     const paymentLabel = paymentMethod === 'INTER_TEMPLE_TRANSFER' || paymentMethod === 'ITT'
@@ -1291,6 +1295,22 @@ export async function sendCampTransferPendingPocEmail(params: {
                 3. If there are any discrepancies, the administration will contact you at this email address.
             </p>
         </div>
+
+        ${(emailInstructions || (Array.isArray(emailLinks) && emailLinks.length > 0)) ? `
+        <div style="background-color: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 12px; padding: 18px 20px; margin: 22px 0;">
+            <h4 style="margin: 0 0 10px 0; color: #166534; font-size: 13.5px; font-weight: 800; text-transform: uppercase;">
+                Important Links &amp; Instructions
+            </h4>
+            ${emailInstructions ? `<p style="margin: 0 0 12px 0; font-size: 13.5px; color: #14532d; line-height: 1.6; white-space: pre-line;">${emailInstructions}</p>` : ''}
+            ${Array.isArray(emailLinks) && emailLinks.length > 0 ? emailLinks.map((lnk) => `
+                <div style="margin: 6px 0;">
+                    <a href="${lnk.url}" target="_blank" style="display: inline-block; background-color: ${String(lnk.type || '').toLowerCase().includes('whatsapp') ? '#16a34a' : '#2563eb'}; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 9px 14px; border-radius: 8px;">
+                        ${lnk.title}
+                    </a>
+                </div>
+            `).join('') : ''}
+        </div>
+        ` : ''}
 
         <p style="font-size: 14px; color: #64748b; line-height: 1.5;">
             Thank you for your dedicated service and cooperation.

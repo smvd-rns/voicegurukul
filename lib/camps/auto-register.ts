@@ -488,7 +488,9 @@ export async function autoCompleteCampOrderRegistration(
               campTitle: camp.title,
               trackName: pTrack,
               centerName: pCenter,
-              templeName: pTemple
+              templeName: pTemple,
+              emailInstructions: camp.email_instructions || undefined,
+              emailLinks: camp.email_links || undefined,
             }).catch(e => console.warn('[Auto-Register Devotee] Email notice error:', e));
           } else {
             sendCampDevoteeWelcomeAccountEmail({
@@ -497,7 +499,9 @@ export async function autoCompleteCampOrderRegistration(
               campTitle: camp.title,
               trackName: pTrack,
               centerName: pCenter,
-              templeName: pTemple
+              templeName: pTemple,
+              emailInstructions: camp.email_instructions || undefined,
+              emailLinks: camp.email_links || undefined,
             }).catch(e => console.warn('[Auto-Register Devotee] Email notice error:', e));
           }
         } catch (accErr) {

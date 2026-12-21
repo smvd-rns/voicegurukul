@@ -7,6 +7,7 @@ import { sendCampDevoteeWelcomeAccountEmail, dispatchEmail, sendCampTransferReje
 import { isCampEligibleForSpotRegistration } from '@/lib/camps/spot-registration';
 import { ensureAccommodationCorrectionSchema, isPassReleaseEligible, getAlreadyPaidAmount } from '@/lib/camps/accommodation-correction';
 import { ensureRegistrationDeskSchema } from '@/lib/camps/registration-desk';
+import { expireStaleExtensionAllowances } from '@/lib/camps/extension';
 
 import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
@@ -565,6 +566,9 @@ export async function getCampRegistrationsAction(campId: string, searchTerm?: st
         return { success: true, registrations: [], error: 'Forbidden: Attendance or Payment Approvals desk permission required' };
       }
     }
+
+    // Auto-reset any date modification allowances older than 24 hours
+    await expireStaleExtensionAllowances(campId);
 
     let sql = `
       WITH camp_serials AS (
@@ -3540,7 +3544,9 @@ export async function reconcileAndCreateCampBookingAction(params: {
               campTitle: camp.title,
               trackName: pTrack,
               centerName: pCenter,
-              templeName: pTemple
+              templeName: pTemple,
+              emailInstructions: camp.email_instructions || undefined,
+              emailLinks: camp.email_links || undefined,
             }).catch(e => console.warn('[Reconcile Camp Booking] Email notice error:', e));
           } else {
             sendCampDevoteeWelcomeAccountEmail({
@@ -3549,7 +3555,9 @@ export async function reconcileAndCreateCampBookingAction(params: {
               campTitle: camp.title,
               trackName: pTrack,
               centerName: pCenter,
-              templeName: pTemple
+              templeName: pTemple,
+              emailInstructions: camp.email_instructions || undefined,
+              emailLinks: camp.email_links || undefined,
             }).catch(e => console.warn('[Reconcile Camp Booking] Email notice error:', e));
           }
         } catch (accErr) {
@@ -3577,7 +3585,9 @@ export async function reconcileAndCreateCampBookingAction(params: {
           userEmail: reg.email,
           userName: reg.participant_name,
           campTitle: camp.title,
-          trackName: reg.camp_track || 'General'
+          trackName: reg.camp_track || 'General',
+          emailInstructions: camp.email_instructions || undefined,
+          emailLinks: camp.email_links || undefined,
         }).catch(e => {
           console.warn('[Reconcile Camp Booking] Email notice error:', e);
         });
@@ -4106,6 +4116,9 @@ export async function getUserCampRegistrationsAction(identifier?: { email?: stri
     const cleanEmail = (dbUser?.email || sessionUser?.email || '').trim().toLowerCase();
     const rawPhone = dbUser?.phone || '';
     const cleanPhone = rawPhone.replace(/[^0-9]/g, '').slice(-10);
+
+    // Auto-reset any date modification allowances older than 24 hours
+    await expireStaleExtensionAllowances();
 
     const managerLoc = await getManagerAssignedLocations(resolvedUserId, roles);
 
@@ -7188,7 +7201,7 @@ export async function superAdminTransferCampPassAction(params: {
 
     // 1. Fetch current registration record and its current camp
     const regRes = await query(
-      `SELECT r.*, c.title AS camp_title, c.slug AS camp_slug, c.venue AS camp_venue, c.start_date AS camp_start_date, c.end_date AS camp_end_date
+      `SELECT r.*, c.title AS camp_title, c.slug AS camp_slug, c.venue AS camp_venue, c.start_date AS camp_start_date, c.end_date AS camp_end_date, c.email_instructions AS camp_email_instructions, c.email_links AS camp_email_links
        FROM camp_registrations r
        JOIN camps c ON c.id = r.camp_id
        WHERE r.id = $1`,
@@ -7216,11 +7229,13 @@ export async function superAdminTransferCampPassAction(params: {
       slug: current.camp_slug,
       venue: current.camp_venue,
       start_date: current.camp_start_date,
-      end_date: current.camp_end_date
+      end_date: current.camp_end_date,
+      email_instructions: current.camp_email_instructions,
+      email_links: current.camp_email_links,
     };
 
     if (targetCampId && targetCampId !== current.camp_id) {
-      const campCheck = await query('SELECT id, title, slug, venue, start_date, end_date FROM camps WHERE id = $1', [targetCampId]);
+      const campCheck = await query('SELECT id, title, slug, venue, start_date, end_date, email_instructions, email_links FROM camps WHERE id = $1', [targetCampId]);
       if (campCheck.rows.length === 0) {
         return { success: false, error: 'Target camp not found.' };
       }
@@ -7405,6 +7420,8 @@ export async function superAdminTransferCampPassAction(params: {
           trackName: cleanTrack || 'Standard Track',
           centerName: cleanVoiceName,
           templeName: cleanParentTemple,
+          emailInstructions: targetCamp.email_instructions || undefined,
+          emailLinks: targetCamp.email_links || undefined,
           registrationId: updatedRecord.id,
           userPhone: cleanWhatsapp,
           campStartDate: targetCamp.start_date,
