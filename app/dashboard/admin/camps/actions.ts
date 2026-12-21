@@ -2583,6 +2583,28 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
     const handledPaymentIds = new Set<string>();
     const handledOrderIds = new Set<string>();
 
+    // Pre-register all Journey Prasadam Razorpay payment/order IDs so the camp reconciliation loop never flags them as missing camp bookings
+    try {
+      const jpIdsRes = targetCampId
+        ? await query(
+            `SELECT razorpay_payment_id, razorpay_order_id
+             FROM public.camp_journey_prasadam_orders
+             WHERE camp_id = $1`,
+            [targetCampId]
+          )
+        : await query(
+            `SELECT razorpay_payment_id, razorpay_order_id
+             FROM public.camp_journey_prasadam_orders
+             ORDER BY created_at DESC LIMIT 500`
+          );
+      for (const row of jpIdsRes.rows) {
+        if (row.razorpay_payment_id) handledPaymentIds.add(String(row.razorpay_payment_id));
+        if (row.razorpay_order_id) handledOrderIds.add(String(row.razorpay_order_id));
+      }
+    } catch (jpIdErr) {
+      console.warn('Warning pre-indexing Journey Prasadam IDs:', jpIdErr);
+    }
+
     const ordersByOrderId = new Map<string, any>();
     const ordersByPaymentId = new Map<string, any>();
     const confirmedExtensionsByRegId = new Map<string, any[]>();
@@ -2806,6 +2828,14 @@ export async function getAllCampTransactionsAction(targetCampId?: string) {
 
       const orderDoc = (p.order_id && ordersByOrderId.get(p.order_id)) || ordersByPaymentId.get(p.id);
       if (orderDoc && (orderDoc.status === 'reconciled_externally' || orderDoc.status === 'dismissed')) {
+        continue;
+      }
+
+      const isJourneyPrasadamPayment =
+        (p.description || '').toLowerCase().includes('journey prasadam') ||
+        (p.notes?.payment_for || '').toLowerCase().includes('journey prasadam') ||
+        (p.notes?.type || '').toLowerCase() === 'camp_journey_prasadam';
+      if (isJourneyPrasadamPayment) {
         continue;
       }
 
