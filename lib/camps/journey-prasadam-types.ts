@@ -74,7 +74,21 @@ export interface JourneyPrasadamOrder {
   updated_at?: string;
 }
 
+export function formatTime12Hour(timeStr: string): string {
+  const clean = String(timeStr || '').trim();
+  const match = clean.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return clean;
+  let hours = Number(match[1]);
+  const minutes = match[2];
+  if (isNaN(hours) || hours < 0 || hours > 23) return clean;
+  const period = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${hours}:${minutes} ${period}`;
+}
+
 export function formatSlotTimeRange(slot: Pick<JourneyPrasadamSlot, 'startTime' | 'endTime' | 'label'>): string {
-  const base = slot.endTime ? `${slot.startTime} - ${slot.endTime}` : slot.startTime;
+  const start = formatTime12Hour(slot.startTime);
+  const end = slot.endTime ? formatTime12Hour(slot.endTime) : '';
+  const base = end ? `${start} - ${end}` : start;
   return slot.label ? `${base} (${slot.label})` : base;
 }
