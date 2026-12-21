@@ -6394,7 +6394,7 @@ export async function getCenterDevoteesForCampRegistrationAction(campId?: string
     let sql = `
       SELECT id, name, email, phone, birth_date, ashram, current_center, center, other_center, current_temple, parent_temple, hierarchy, verification_status, rounds, role, royal_member
       FROM users
-      WHERE email IS NOT NULL AND email <> ''
+      WHERE (COALESCE(name, '') <> '' OR COALESCE(phone, '') <> '' OR COALESCE(email, '') <> '')
     `;
     const params: any[] = [];
 
@@ -6431,7 +6431,7 @@ export async function getCenterDevoteesForCampRegistrationAction(campId?: string
       }
     }
 
-    sql += ` ORDER BY name ASC LIMIT 500`;
+    sql += ` ORDER BY name ASC`;
 
     const res = await query(sql, params);
 
@@ -6520,8 +6520,8 @@ export async function getCenterDevoteesForCampRegistrationAction(campId?: string
 
         return {
           id: row.id,
-          name: isPending ? `${row.name} (Pending Approval)` : row.name,
-          email: row.email,
+          name: isPending ? `${row.name || ''} (Pending Approval)` : (row.name || ''),
+          email: row.email || '',
           phone: row.phone || '',
           gender: mappedGender,
           age: calculatedAge,
