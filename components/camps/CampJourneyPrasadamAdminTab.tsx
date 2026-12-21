@@ -727,7 +727,7 @@ export default function CampJourneyPrasadamAdminTab({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Prasadam Collection Location *
@@ -742,14 +742,14 @@ export default function CampJourneyPrasadamAdminTab({
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Counter Instructions (Optional)
+                  Description / Guides, Rules &amp; Process (Shown above POC Name)
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={3}
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
-                  placeholder="e.g., Please carry your Razorpay receipt / order ID"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
+                  placeholder="Add basic guides, rules, or collection process for Journey Prasadam (multi-line supported)..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none resize-y"
                 />
               </div>
             </div>

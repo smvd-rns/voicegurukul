@@ -304,15 +304,19 @@ export default function CampJourneyPrasadamModal({
             </div>
           ) : (
             <>
-              {config.collectionLocation && (
+              {(config.collectionLocation || config.instructions) && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-2.5">
                   <MapPin className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="text-xs">
-                    <div className="font-black text-amber-950">
-                      Collection Counter: {config.collectionLocation}
-                    </div>
+                  <div className="text-xs space-y-1">
+                    {config.collectionLocation && (
+                      <div className="font-black text-amber-950">
+                        Collection Counter: {config.collectionLocation}
+                      </div>
+                    )}
                     {config.instructions && (
-                      <div className="text-amber-800 font-medium mt-0.5">{config.instructions}</div>
+                      <div className="text-amber-900 font-medium whitespace-pre-line leading-relaxed">
+                        {config.instructions}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -338,10 +342,10 @@ export default function CampJourneyPrasadamModal({
               )}
 
               <form onSubmit={handlePayWithRazorpay} className="space-y-4">
-                {/* 1-3: POC, Centre, Phone */}
+                {/* POC, Centre, Phone */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">1. POC Name *</label>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">POC Name *</label>
                     <input
                       type="text"
                       required
@@ -351,7 +355,7 @@ export default function CampJourneyPrasadamModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">2. Centre Name</label>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Centre Name</label>
                     <input
                       type="text"
                       value={centerName}
@@ -360,7 +364,7 @@ export default function CampJourneyPrasadamModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">3. Phone Number *</label>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Phone Number *</label>
                     <input
                       type="tel"
                       required
@@ -371,11 +375,11 @@ export default function CampJourneyPrasadamModal({
                   </div>
                 </div>
 
-                {/* 5: Slot Time */}
+                {/* Slot Time */}
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-amber-600" />
-                    5. Collection Date &amp; Slot Time *
+                    Collection Date &amp; Slot Time *
                   </label>
                   {activeSlots.length === 0 ? (
                     <p className="text-xs text-rose-600 font-bold">No collection slots configured yet.</p>
@@ -396,11 +400,11 @@ export default function CampJourneyPrasadamModal({
                   )}
                 </div>
 
-                {/* 4: Meal Count / Items */}
+                {/* Meal Count / Items */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-[11px] font-bold text-slate-700">
-                      4. Meal Items &amp; Count *
+                      Meal Items &amp; Count *
                     </label>
                     <span className="text-[11px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
                       Total Meals: {totals.totalMealCount}
@@ -509,7 +513,7 @@ export default function CampJourneyPrasadamModal({
                     <span className="font-bold">₹{totals.surchargeAmount.toLocaleString('en-IN')}</span>
                   </div>
                   <div className="border-t border-slate-700 pt-2 flex justify-between items-center">
-                    <span className="text-sm font-black">6. Total Payment (Razorpay Only)</span>
+                    <span className="text-sm font-black">Total Payment (Razorpay Only)</span>
                     <span className="text-lg font-black text-amber-400">
                       ₹{totals.totalPayable.toLocaleString('en-IN')}
                     </span>
