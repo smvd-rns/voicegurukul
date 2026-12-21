@@ -5709,9 +5709,9 @@ export async function recordExtraGuestMealPunchAction(data: {
   try {
     const { user, isSuperAdmin, isHigherAdmin, campAllocations } = await verifyAdminAuth();
     if (!isSuperAdmin && !isHigherAdmin) {
-      const hasPerm = campAllocations.some(a => a.camp_id === data.campId && ['prasadam', 'attendance', 'both'].includes(a.permission_type));
+      const hasPerm = campAllocations.some(a => a.camp_id === data.campId && ['scan_pass', 'prasadam', 'attendance', 'both'].includes(a.permission_type));
       if (!hasPerm) {
-        return { success: false, error: 'Forbidden: Kitchen & Prasadam desk permission required for this camp.' };
+        return { success: false, error: 'Forbidden: Pass Scanner or Kitchen & Prasadam desk permission required for this camp.' };
       }
     }
     let adminName = (user as any)?.name || user?.user_metadata?.name || 'Gate Scanner Desk';
