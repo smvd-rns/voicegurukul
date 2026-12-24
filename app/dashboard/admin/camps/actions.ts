@@ -8,6 +8,8 @@ import { isCampEligibleForSpotRegistration } from '@/lib/camps/spot-registration
 import { ensureAccommodationCorrectionSchema, isPassReleaseEligible, getAlreadyPaidAmount } from '@/lib/camps/accommodation-correction';
 import { ensureRegistrationDeskSchema } from '@/lib/camps/registration-desk';
 import { expireStaleExtensionAllowances } from '@/lib/camps/extension';
+import { normalizeToIsoDate } from '@/lib/camps/guest-passes';
+import { ensureGuestPassesSchema } from '@/lib/camps/guest-passes-db';
 
 import pool, { query } from '@/lib/db';
 import { getAuthUserFromCookies } from '@/lib/supabase/admin';
@@ -4487,6 +4489,32 @@ export async function verifyCampRegistrationAction(registrationId: string) {
     `;
     const res = await query(sql, [cleanId]);
     if (res.rows.length === 0) {
+      // Fallback: check camp-independent Guest Passes if cleanId is a UUID
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId)) {
+        try {
+          await ensureGuestPassesSchema();
+          const gpRes = await query(
+            `SELECT gp.id, gp.camp_id, c.title AS camp_title, gp.guest_name, gp.valid_from::text AS valid_from, gp.valid_to::text AS valid_to, gp.allowed_meals, gp.notes, gp.is_active, gp.meals_served, gp.created_at::text AS created_at
+             FROM camp_guest_passes gp
+             LEFT JOIN camps c ON c.id = gp.camp_id
+             WHERE gp.id = $1
+             LIMIT 1`,
+            [cleanId]
+          );
+          if (gpRes.rows.length > 0) {
+            return {
+              success: true,
+              isGuestPass: true,
+              guestPass: gpRes.rows[0],
+              registration: null,
+              refund: null,
+              partialRefund: null,
+            };
+          }
+        } catch (gpErr) {
+          console.error('Guest pass lookup error:', gpErr);
+        }
+      }
       return { success: false, error: 'Registration pass not found or invalid QR code.' };
     }
 
@@ -4978,6 +5006,269 @@ export async function verifyAndPunchMealPassAction(data: {
     `;
     const regRes = await query(regSql, [cleanId]);
     if (regRes.rows.length === 0) {
+      // Fallback: Check camp-independent SuperAdmin Guest Passes
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId)) {
+        await ensureGuestPassesSchema();
+        const gpRes = await query(
+          `SELECT gp.id, gp.camp_id, c.title AS camp_title, gp.guest_name, gp.valid_from::text AS valid_from, gp.valid_to::text AS valid_to, gp.allowed_meals, gp.notes, gp.is_active, gp.meals_served
+           FROM camp_guest_passes gp
+           LEFT JOIN camps c ON c.id = gp.camp_id
+           WHERE gp.id = $1
+           LIMIT 1`,
+          [cleanId]
+        );
+        if (gpRes.rows.length > 0) {
+          const gp = gpRes.rows[0];
+          const guestToken = `GUEST-${String(gp.id).slice(0, 4).toUpperCase()}`;
+
+          if (gp.camp_id && data.campId && gp.camp_id !== data.campId) {
+            return {
+              success: false,
+              status: 'WRONG_CAMP',
+              message: `Guest pass is assigned to "${gp.camp_title || 'another camp'}", not the selected camp!`,
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                campTitle: gp.camp_title || 'Assigned Camp',
+                token: guestToken,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          if (!gp.is_active) {
+            return {
+              success: false,
+              status: 'CANCELLED',
+              message: 'Guest pass is INACTIVE / REVOKED. Meal cannot be served.',
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                track: 'Guest Pass',
+                token: guestToken,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          const inputDate = (data.mealDate || '').trim();
+          if (!inputDate) {
+            return {
+              success: false,
+              status: 'EMPTY_DATE',
+              message: 'No meal date was selected. Please select a valid Meal Date in the desk header.',
+            };
+          }
+
+          let campStart: string | null = null;
+          let campEnd: string | null = null;
+          if (data.campId && !/^\d{4}-\d{2}-\d{2}$/.test(inputDate)) {
+            const cRes = await query(`SELECT start_date, end_date FROM camps WHERE id = $1 LIMIT 1`, [data.campId]);
+            campStart = cRes.rows[0]?.start_date || null;
+            campEnd = cRes.rows[0]?.end_date || null;
+          }
+
+          const mealDateIso = normalizeToIsoDate(inputDate, campStart, campEnd);
+          if (!mealDateIso) {
+            return {
+              success: false,
+              status: 'EMPTY_DATE',
+              message: `Could not normalize meal date "${inputDate}".`,
+            };
+          }
+
+          if (mealDateIso < gp.valid_from || mealDateIso > gp.valid_to) {
+            return {
+              success: false,
+              status: 'NOT_ELIGIBLE',
+              message: `Guest pass for ${gp.guest_name} is valid from ${gp.valid_from} to ${gp.valid_to} only (not valid for ${mealDateIso}).`,
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                track: 'Guest Pass',
+                token: guestToken,
+                firstMeal: gp.valid_from,
+                lastMeal: gp.valid_to,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          const allowedMeals: string[] = Array.isArray(gp.allowed_meals) ? gp.allowed_meals : [];
+          if (
+            allowedMeals.length > 0 &&
+            !allowedMeals.some((m) => String(m).toLowerCase() === data.mealName.toLowerCase())
+          ) {
+            return {
+              success: false,
+              status: 'NOT_ELIGIBLE',
+              message: `${data.mealName} is NOT enabled on this Guest Pass (Allowed: ${allowedMeals.join(', ')}).`,
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                track: 'Guest Pass',
+                token: guestToken,
+                firstMeal: gp.valid_from,
+                lastMeal: gp.valid_to,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          const mealKey = `${mealDateIso}_${data.mealName}`;
+          const existingPunch = gp.meals_served?.[mealKey];
+          if (existingPunch) {
+            const servedAtRaw = typeof existingPunch === 'string' ? existingPunch : existingPunch?.served_at;
+            let timeFormatted = 'earlier today';
+            let secondsAgo = 9999;
+            try {
+              const d = new Date(servedAtRaw);
+              if (!isNaN(d.getTime())) {
+                timeFormatted = d.toLocaleTimeString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                }).toUpperCase();
+                secondsAgo = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+              }
+            } catch {
+              // ignore
+            }
+
+            if (secondsAgo <= 15) {
+              return {
+                success: true,
+                status: 'JUST_PUNCHED',
+                message: `GUEST PASS ALREADY CLEARED (${secondsAgo}s ago) • ALLOW GUEST TO PROCEED`,
+                servedAt: timeFormatted,
+                secondsAgo,
+                attendee: {
+                  id: gp.id,
+                  name: gp.guest_name,
+                  track: 'Guest Pass',
+                  token: guestToken,
+                  center: 'Special Guest',
+                  whatsapp: `${gp.valid_from} → ${gp.valid_to}`,
+                  isGuestPass: true,
+                },
+              };
+            }
+
+            const timeAgoDesc = secondsAgo < 60 ? `${secondsAgo}s ago` : `${Math.floor(secondsAgo / 60)} min ago`;
+            return {
+              success: false,
+              status: 'ALREADY_SERVED',
+              message: `DUPLICATE SCAN! Guest already collected ${data.mealName} at ${timeFormatted} (${timeAgoDesc}).`,
+              servedAt: timeFormatted,
+              secondsAgo,
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                track: 'Guest Pass',
+                token: guestToken,
+                center: 'Special Guest',
+                whatsapp: `${gp.valid_from} → ${gp.valid_to}`,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          const punchPayload = JSON.stringify({
+            served_at: new Date().toISOString(),
+            camp_id: data.campId || null,
+          });
+          const gpUpdateRes = await query(
+            `UPDATE camp_guest_passes
+             SET meals_served = jsonb_set(
+                   COALESCE(meals_served, '{}'::jsonb),
+                   ARRAY[$2],
+                   $3::jsonb
+                 ),
+                 updated_at = NOW()
+             WHERE id = $1 AND (meals_served->$2) IS NULL
+             RETURNING meals_served`,
+            [gp.id, mealKey, punchPayload]
+          );
+
+          if (gpUpdateRes.rows.length === 0) {
+            return {
+              success: false,
+              status: 'ALREADY_SERVED',
+              message: `DUPLICATE SCAN! Another counter just punched ${data.mealName} for this guest pass!`,
+              servedAt: 'just now',
+              secondsAgo: 1,
+              attendee: {
+                id: gp.id,
+                name: gp.guest_name,
+                track: 'Guest Pass',
+                token: guestToken,
+                center: 'Special Guest',
+                whatsapp: `${gp.valid_from} → ${gp.valid_to}`,
+                isGuestPass: true,
+              },
+            };
+          }
+
+          // Compute updated session served count including guest passes punched at this camp
+          let devoteeCount = 0;
+          let extraServed = 0;
+          let guestPassCount = 1;
+          if (data.campId) {
+            const countRes = await query(
+              `SELECT COUNT(*)::int AS count
+               FROM camp_registrations
+               WHERE camp_id = $1 AND COALESCE(is_cancelled, false) = false
+                 AND ((meals_served->$2) IS NOT NULL OR (meals_served->$3) IS NOT NULL)`,
+              [data.campId, mealKey, `${inputDate}_${data.mealName}`]
+            );
+            devoteeCount = countRes.rows[0]?.count || 0;
+
+            const gpCountRes = await query(
+              `SELECT COUNT(*)::int AS count
+               FROM camp_guest_passes
+               WHERE (meals_served->$1) IS NOT NULL
+                 AND (meals_served->$1->>'camp_id') = $2`,
+              [mealKey, data.campId]
+            );
+            guestPassCount = gpCountRes.rows[0]?.count || 1;
+
+            try {
+              const extraRes = await query(
+                `SELECT COALESCE(extra_served_count, 0) AS extra_served_count
+                 FROM camp_kitchen_extra_meals
+                 WHERE camp_id = $1 AND (meal_date = $2 OR meal_date = $3) AND meal_name = $4
+                 LIMIT 1`,
+                [data.campId, data.mealDate, mealDateIso, data.mealName]
+              );
+              extraServed = Number(extraRes.rows[0]?.extra_served_count) || 0;
+            } catch {
+              // ignore
+            }
+          }
+
+          return {
+            success: true,
+            status: 'ALLOWED',
+            message: `GUEST PASS ALLOWED • ${data.mealName.toUpperCase()} PUNCHED`,
+            totalServed: devoteeCount + guestPassCount + extraServed,
+            devoteeServed: devoteeCount + guestPassCount,
+            extraServed,
+            attendee: {
+              id: gp.id,
+              name: gp.guest_name,
+              track: 'Guest Pass',
+              token: guestToken,
+              center: 'Special Guest',
+              whatsapp: `${gp.valid_from} → ${gp.valid_to}`,
+              accommodation: 'Guest Pass',
+              profileImage: null,
+              isGuestPass: true,
+            },
+          };
+        }
+      }
+
       return {
         success: false,
         status: 'NOT_FOUND',
@@ -5433,7 +5724,44 @@ export async function getCampPrasadamLogsAction(campId: string) {
       ORDER BY cs.serial_no ASC
     `;
     const regRes = await query(regSql, [campId]);
-    const registrations = regRes.rows;
+    const registrations = [...regRes.rows];
+
+    // Include active Guest Passes assigned specifically to this camp
+    try {
+      await ensureGuestPassesSchema();
+      const gpRowsRes = await query(
+        `SELECT id, guest_name, valid_from::text AS valid_from, valid_to::text AS valid_to, allowed_meals, meals_served
+         FROM camp_guest_passes
+         WHERE camp_id = $1 AND is_active = true
+         ORDER BY created_at ASC`,
+        [campId]
+      );
+      gpRowsRes.rows.forEach((gp: any) => {
+        const allowed: string[] = Array.isArray(gp.allowed_meals) ? gp.allowed_meals : [];
+        const hasMilkOnly = allowed.includes('Milk') && !allowed.includes('Dinner');
+        registrations.push({
+          id: gp.id,
+          serial_no: `G-${String(gp.id).slice(0, 4).toUpperCase()}`,
+          participant_name: `${gp.guest_name} (Guest)`,
+          whatsapp: '',
+          email: '',
+          camp_track: 'Guest Pass',
+          first_meal_date: gp.valid_from,
+          first_meal_type: allowed.includes('Breakfast') ? 'Breakfast' : allowed.includes('Lunch') ? 'Lunch' : 'Dinner',
+          last_meal_date: gp.valid_to,
+          last_meal_type: allowed.includes('Dinner') || allowed.includes('Milk') ? 'Dinner' : allowed.includes('Lunch') ? 'Lunch' : 'Breakfast',
+          meals_served: gp.meals_served || {},
+          parent_temple: '',
+          voice_name: 'Guest Pass',
+          poc_name: '',
+          poc_contact: '',
+          dinner_type: hasMilkOnly ? 'Only Milk' : 'Dinner Meal',
+          is_cancelled: false,
+        });
+      });
+    } catch {
+      // ignore if table not ready
+    }
 
     // Extra / Guest meals for kitchen
     const extraRes = await query(`
@@ -6013,7 +6341,24 @@ export async function getSessionMealStatsAction(data: {
         )
     `;
     const countRes = await query(countSql, [data.campId, mealKey, altMealKey, rawMealKey]);
-    const devoteeServedCount = countRes.rows[0]?.count || 0;
+    const regServedCount = countRes.rows[0]?.count || 0;
+
+    let guestPassServedCount = 0;
+    try {
+      await ensureGuestPassesSchema();
+      const gpCountRes = await query(
+        `SELECT COUNT(*)::int AS count
+         FROM camp_guest_passes
+         WHERE (meals_served->$1) IS NOT NULL
+           AND (meals_served->$1->>'camp_id') = $2`,
+        [mealKey, data.campId]
+      );
+      guestPassServedCount = gpCountRes.rows[0]?.count || 0;
+    } catch {
+      // ignore if table not ready
+    }
+
+    const devoteeServedCount = regServedCount + guestPassServedCount;
 
     return {
       success: true,

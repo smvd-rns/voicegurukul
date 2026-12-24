@@ -12,12 +12,13 @@ import {
   Undo2, Banknote, HelpCircle, ArrowUpDown, BookOpen,
   Search, Eye, Download, FileSpreadsheet, CheckCheck, Image as ImageIcon,
   Copy, Check, ShieldCheck, Printer, MessageCircle, FileCheck, Palette, QrCode,
-  Upload, UploadCloud, Sparkles, XCircle, UserCheck, Mail, Link2, Share2
+  Upload, UploadCloud, Sparkles, XCircle, UserCheck, Mail, Link2, Share2, Ticket
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { getThumbnailUrl } from '@/lib/utils/google-drive';
 import AdminCampQrScannerModal from '@/components/camps/AdminCampQrScannerModal';
+import AdminGuestPassesModal from '@/components/camps/AdminGuestPassesModal';
 import CampStaffRoleManagementModal from '@/components/camps/CampStaffRoleManagementModal';
 import AdminGlobalPrasadamAuditTab from '@/components/camps/AdminGlobalPrasadamAuditTab';
 import CampShareModal from '@/components/camps/CampShareModal';
@@ -322,6 +323,7 @@ export default function AdminCampsPage() {
 
   // QR Scanner & Staff Role Management Modals
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+  const [isGuestPassModalOpen, setIsGuestPassModalOpen] = useState(false);
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [shareCamp, setShareCamp] = useState<Camp | null>(null);
 
@@ -2575,6 +2577,19 @@ export default function AdminCampsPage() {
               <QrCode className="w-3.5 h-3.5 text-amber-400" />
               <span>Scan Pass</span>
             </button>
+
+            {/* Super Admin Guest Passes (All Camps) */}
+            {isSuperAdmin && (
+              <button
+                onClick={() => setIsGuestPassModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs shadow-2xs transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+                title="Create & manage camp-independent Guest Prasadam QR Passes"
+              >
+                <Ticket className="w-3.5 h-3.5 text-amber-600" />
+                <span className="hidden md:inline">Guest Passes</span>
+                <span className="md:hidden">Guests</span>
+              </button>
+            )}
 
             {/* Super Admin Staff & Role Management */}
             {isSuperAdmin && (
@@ -8741,6 +8756,17 @@ export default function AdminCampsPage() {
     <CampStaffRoleManagementModal
       isOpen={isStaffModalOpen}
       onClose={() => setIsStaffModalOpen(false)}
+      camps={camps}
+    />
+  )
+}
+
+{/* Super Admin Guest Passes Modal */ }
+{
+  isSuperAdmin && (
+    <AdminGuestPassesModal
+      isOpen={isGuestPassModalOpen}
+      onClose={() => setIsGuestPassModalOpen(false)}
       camps={camps}
     />
   )

@@ -27,6 +27,8 @@ function VerifyPassContent() {
     registration: any;
     refund: any;
     partialRefund?: any;
+    isGuestPass?: boolean;
+    guestPass?: any;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,11 +56,13 @@ function VerifyPassContent() {
     setError(null);
     try {
       const res = await verifyCampRegistrationAction(clean);
-      if (res.success && res.registration) {
+      if (res.success && (res.registration || (res as any).guestPass)) {
         setData({
-          registration: res.registration,
-          refund: res.refund,
+          registration: res.registration || null,
+          refund: res.refund || null,
           partialRefund: (res as any).partialRefund || null,
+          isGuestPass: Boolean((res as any).isGuestPass),
+          guestPass: (res as any).guestPass || null,
         });
       } else {
         setData(null);
@@ -103,6 +107,7 @@ function VerifyPassContent() {
   }, [data]);
 
   const reg = data?.registration;
+  const guestPass = data?.guestPass;
   const refund = data?.refund;
   const partialRefund = data?.partialRefund;
   const isRefunded =
@@ -182,6 +187,94 @@ function VerifyPassContent() {
         <div className="p-12 text-center space-y-3">
           <RefreshCw className="w-8 h-8 text-amber-600 animate-spin mx-auto" />
           <p className="text-xs font-bold text-slate-600">Verifying pass record in database...</p>
+        </div>
+      )}
+
+      {/* VERIFIED GUEST PASS DISPLAY */}
+      {guestPass && !loading && (
+        <div className="space-y-4 animate-in fade-in zoom-in-95 duration-200">
+          {(() => {
+            const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+            const todayIso = `${nowIst.getFullYear()}-${String(nowIst.getMonth() + 1).padStart(2, '0')}-${String(nowIst.getDate()).padStart(2, '0')}`;
+            const isDateValid = todayIso >= guestPass.valid_from && todayIso <= guestPass.valid_to;
+            const isValid = Boolean(guestPass.is_active) && isDateValid;
+            return (
+              <div
+                className={`p-4 sm:p-5 rounded-2xl border-2 space-y-2 ${
+                  !guestPass.is_active
+                    ? 'bg-rose-50 border-rose-300 text-rose-950'
+                    : isValid
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {isValid ? (
+                      <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+                    ) : (
+                      <XCircle className="w-6 h-6 text-rose-600 shrink-0" />
+                    )}
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider block opacity-75">
+                        SuperAdmin Guest Pass • Any Active Camp
+                      </span>
+                      <h3 className="text-base sm:text-lg font-black">
+                        {!guestPass.is_active
+                          ? 'INACTIVE GUEST PASS ❌'
+                          : isDateValid
+                          ? 'VALID GUEST PASS TODAY ✅'
+                          : 'OUTSIDE VALID DATE RANGE ❌'}
+                      </h3>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-black uppercase ${
+                      isValid ? 'bg-emerald-200 text-emerald-900' : 'bg-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {isValid ? 'ACTIVE' : 'INVALID'}
+                  </span>
+                </div>
+                <p className="text-xs opacity-90">
+                  Valid Dates: <span className="font-bold">{guestPass.valid_from}</span> to{' '}
+                  <span className="font-bold">{guestPass.valid_to}</span> (Today: {todayIso})
+                </p>
+              </div>
+            );
+          })()}
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                  Special Guest Pass
+                </span>
+                <h2 className="text-lg font-black text-slate-900">{guestPass.guest_name}</h2>
+                {guestPass.notes && (
+                  <p className="text-xs text-slate-500 mt-0.5">{guestPass.notes}</p>
+                )}
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">
+                {guestPass.camp_title || 'All Camps'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 bg-slate-50 rounded-xl space-y-0.5">
+                <span className="text-[10px] font-bold text-slate-400 uppercase">Valid Dates</span>
+                <div className="font-bold text-slate-800">
+                  {guestPass.valid_from} → {guestPass.valid_to}
+                </div>
+              </div>
+              <div className="p-2.5 bg-slate-50 rounded-xl space-y-0.5">
+                <span className="text-[10px] font-bold text-slate-400 uppercase">Allowed Meals</span>
+                <div className="font-bold text-slate-800">
+                  {(guestPass.allowed_meals || []).join(', ')}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
