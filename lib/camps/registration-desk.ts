@@ -15,7 +15,10 @@ export async function ensureRegistrationDeskSchema() {
         ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS band_handed_over BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS band_handed_over_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS band_handed_over_by UUID REFERENCES public.users(id) ON DELETE SET NULL
+        ADD COLUMN IF NOT EXISTS band_handed_over_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS band_collected_by_type VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS band_collected_by_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS band_collected_by_phone VARCHAR(30)
     `);
 
     await query(`

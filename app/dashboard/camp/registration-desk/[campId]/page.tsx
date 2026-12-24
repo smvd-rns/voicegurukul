@@ -123,6 +123,21 @@ export default function RegistrationDeskPage() {
   const [pageSize, setPageSize] = useState<20 | 50 | 100>(20);
   const [currentPage, setCurrentPage] = useState(1);
 
+  // Band Collector Modal state
+  const [bandModalTarget, setBandModalTarget] = useState<{
+    ids: string[];
+    label: string;
+    successText: string;
+    clearSelectionAfter: boolean;
+    selfName: string;
+    selfPhone: string;
+    pocName: string;
+    pocPhone: string;
+  } | null>(null);
+  const [collectorType, setCollectorType] = useState<'self' | 'poc' | 'other'>('self');
+  const [collectorName, setCollectorName] = useState('');
+  const [collectorPhone, setCollectorPhone] = useState('');
+
   const loadData = useCallback(async () => {
     if (!campId) return;
     setLoading(true);
@@ -346,11 +361,60 @@ export default function RegistrationDeskPage() {
     });
   };
 
+  const openBandCollectorModal = (
+    targetRegs: CampRegistration[],
+    successText: string,
+    clearSelectionAfter = false
+  ) => {
+    const ids = targetRegs.map((r) => r.id!).filter(Boolean);
+    if (ids.length === 0) return;
+
+    const isSingle = targetRegs.length === 1;
+    const first = targetRegs[0];
+    const uniquePocNames = Array.from(new Set(targetRegs.map((r) => (r.poc_name || '').trim()).filter(Boolean)));
+    const uniquePocPhones = Array.from(new Set(targetRegs.map((r) => (r.poc_contact || '').trim()).filter(Boolean)));
+
+    const selfName = isSingle ? (first.participant_name || '').trim() : '';
+    const selfPhone = isSingle ? (first.whatsapp || '').trim() : '';
+    const pocName = uniquePocNames.length === 1 ? uniquePocNames[0] : '';
+    const pocPhone = uniquePocPhones.length === 1 ? uniquePocPhones[0] : '';
+
+    setCollectorType('self');
+    setCollectorName(selfName);
+    setCollectorPhone(selfPhone);
+    setBandModalTarget({
+      ids,
+      label: isSingle ? first.participant_name : `${ids.length} selected participant(s)`,
+      successText,
+      clearSelectionAfter,
+      selfName,
+      selfPhone,
+      pocName,
+      pocPhone,
+    });
+  };
+
+  const handleCollectorTypeChange = (type: 'self' | 'poc' | 'other') => {
+    setCollectorType(type);
+    if (!bandModalTarget) return;
+    if (type === 'self') {
+      setCollectorName(bandModalTarget.selfName);
+      setCollectorPhone(bandModalTarget.selfPhone);
+    } else if (type === 'poc') {
+      setCollectorName(bandModalTarget.pocName);
+      setCollectorPhone(bandModalTarget.pocPhone);
+    } else {
+      setCollectorName('');
+      setCollectorPhone('');
+    }
+  };
+
   const applyStatusUpdate = async (
     ids: string[],
     markDone: boolean,
     successText: string,
-    clearSelectionAfter = false
+    clearSelectionAfter = false,
+    collector?: { type: 'self' | 'poc' | 'other'; name?: string; phone?: string }
   ) => {
     if (ids.length === 0) return;
 
@@ -370,6 +434,9 @@ export default function RegistrationDeskPage() {
         registrationIds: ids,
         checkedIn: markDone,
         bandHandedOver: markDone,
+        bandCollectedByType: markDone ? (collector?.type || 'self') : undefined,
+        bandCollectedByName: markDone ? collector?.name : undefined,
+        bandCollectedByPhone: markDone ? collector?.phone : undefined,
       });
 
       if (!res.success) {
@@ -393,6 +460,9 @@ export default function RegistrationDeskPage() {
             band_handed_over: updated.band_handed_over,
             band_handed_over_at: updated.band_handed_over_at,
             band_handed_over_by: updated.band_handed_over_by,
+            band_collected_by_type: updated.band_collected_by_type,
+            band_collected_by_name: updated.band_collected_by_name,
+            band_collected_by_phone: updated.band_collected_by_phone,
           };
         })
       );
@@ -411,6 +481,26 @@ export default function RegistrationDeskPage() {
         return next;
       });
     }
+  };
+
+  const handleConfirmBandModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bandModalTarget) return;
+    const cleanName = collectorName.trim();
+    const cleanPhone = collectorPhone.trim();
+
+    if (collectorType === 'other' && (!cleanName || !cleanPhone)) {
+      toast.error('Please enter both Name and Mobile Number for the person collecting the band.');
+      return;
+    }
+
+    const target = bandModalTarget;
+    setBandModalTarget(null);
+    await applyStatusUpdate(target.ids, true, target.successText, target.clearSelectionAfter, {
+      type: collectorType,
+      name: cleanName,
+      phone: cleanPhone,
+    });
   };
 
   const selectedVoiceLabel = useMemo(() => {
@@ -1050,31 +1140,38 @@ export default function RegistrationDeskPage() {
                           </div>
 
                           {isCvFloor ? (
-                            <button
-                              type="button"
-                              disabled={isUpdating}
-                              onClick={() =>
-                                applyStatusUpdate(
-                                  [id],
-                                  !done,
-                                  !done
-                                    ? `${reg.participant_name} marked arrived & band given!`
-                                    : `Status reset for ${reg.participant_name}`
-                                )
-                              }
-                              className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold border flex items-center gap-1 transition-all cursor-pointer ${
-                                done
-                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                  : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
-                              }`}
-                            >
-                              {isUpdating ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="w-3 h-3" />
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() => {
+                                  if (done) {
+                                    applyStatusUpdate([id], false, `Status reset for ${reg.participant_name}`);
+                                  } else {
+                                    openBandCollectorModal([reg], `${reg.participant_name} marked arrived & band given!`);
+                                  }
+                                }}
+                                className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold border flex items-center gap-1 transition-all cursor-pointer ${
+                                  done
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                    : 'bg-white text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
+                                }`}
+                              >
+                                {isUpdating ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-3 h-3" />
+                                )}
+                                <span>{done ? 'Done ✓' : 'Give Band'}</span>
+                              </button>
+                              {done && reg.band_collected_by_type && (
+                                <span className="text-[10px] text-slate-500 font-medium text-right">
+                                  By {reg.band_collected_by_type.toUpperCase()}
+                                  {reg.band_collected_by_name ? `: ${reg.band_collected_by_name}` : ''}
+                                  {reg.band_collected_by_phone ? ` (${reg.band_collected_by_phone})` : ''}
+                                </span>
                               )}
-                              <span>{done ? 'Done ✓' : 'Give Band'}</span>
-                            </button>
+                            </div>
                           ) : stayStatus === 'ashram' ? (
                             <span className="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                               Ashram Stay
@@ -1243,31 +1340,41 @@ export default function RegistrationDeskPage() {
 
                               <td className="py-2 px-3 align-middle text-right">
                                 {isCvFloor ? (
-                                  <button
-                                    type="button"
-                                    disabled={isUpdating}
-                                    onClick={() =>
-                                      applyStatusUpdate(
-                                        [id],
-                                        !done,
-                                        !done
-                                          ? `${reg.participant_name} marked arrived & band given!`
-                                          : `Status reset for ${reg.participant_name}`
-                                      )
-                                    }
-                                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                                      done
-                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                        : 'bg-white text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
-                                    }`}
-                                  >
-                                    {isUpdating ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    ) : (
-                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <div className="inline-flex flex-col items-end gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={isUpdating}
+                                      onClick={() => {
+                                        if (done) {
+                                          applyStatusUpdate([id], false, `Status reset for ${reg.participant_name}`);
+                                        } else {
+                                          openBandCollectorModal([reg], `${reg.participant_name} marked arrived & band given!`);
+                                        }
+                                      }}
+                                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                                        done
+                                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                          : 'bg-white text-slate-800 border-slate-300 hover:bg-emerald-50 hover:border-emerald-400'
+                                      }`}
+                                    >
+                                      {isUpdating ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>{done ? 'Arrived & Band ✓' : 'Mark & Give Band'}</span>
+                                    </button>
+                                    {done && reg.band_collected_by_type && (
+                                      <span className="text-[10.5px] text-slate-500 font-medium whitespace-nowrap">
+                                        Collected by{' '}
+                                        <span className="font-bold text-slate-700 uppercase">
+                                          {reg.band_collected_by_type}
+                                        </span>
+                                        {reg.band_collected_by_name ? ` • ${reg.band_collected_by_name}` : ''}
+                                        {reg.band_collected_by_phone ? ` (${reg.band_collected_by_phone})` : ''}
+                                      </span>
                                     )}
-                                    <span>{done ? 'Arrived & Band ✓' : 'Mark & Give Band'}</span>
-                                  </button>
+                                  </div>
                                 ) : stayStatus === 'ashram' ? (
                                   <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
                                     Ashram Accommodation
@@ -1405,14 +1512,14 @@ export default function RegistrationDeskPage() {
               <button
                 type="button"
                 disabled={bulkUpdating}
-                onClick={() =>
-                  applyStatusUpdate(
-                    Array.from(selectedIds),
-                    true,
+                onClick={() => {
+                  const selectedRegs = registrations.filter((r) => r.id && selectedIds.has(r.id));
+                  openBandCollectorModal(
+                    selectedRegs,
                     `Marked ${selectedIds.size} participant(s) arrived & band handed over!`,
                     true
-                  )
-                }
+                  );
+                }}
                 className="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-60"
               >
                 {bulkUpdating ? (
@@ -1442,6 +1549,124 @@ export default function RegistrationDeskPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Band Collector Details Modal */}
+      {bandModalTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <form
+            onSubmit={handleConfirmBandModal}
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-black uppercase tracking-wider border border-emerald-200">
+                  <ClipboardCheck className="w-3 h-3" />
+                  Band Handover Record
+                </span>
+                <h3 className="text-base font-black text-slate-900 truncate">
+                  Who collected the band?
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  For: <span className="font-bold text-slate-700">{bandModalTarget.label}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBandModalTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Collector Type Selector */}
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+                Collected By *
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['self', 'poc', 'other'] as const).map((type) => {
+                  const active = collectorType === type;
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleCollectorTypeChange(type)}
+                      className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer uppercase ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {type}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Collector Name & Mobile */}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Collector Name {collectorType === 'other' ? '*' : '(Optional for bulk)'}
+                </label>
+                <input
+                  type="text"
+                  value={collectorName}
+                  onChange={(e) => setCollectorName(e.target.value)}
+                  placeholder={
+                    collectorType === 'self'
+                      ? 'Auto-filled from participant name'
+                      : collectorType === 'poc'
+                      ? 'Auto-filled from POC name'
+                      : 'Enter person name collecting band'
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required={collectorType === 'other'}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Collector Mobile Number {collectorType === 'other' ? '*' : '(Optional for bulk)'}
+                </label>
+                <input
+                  type="tel"
+                  value={collectorPhone}
+                  onChange={(e) => setCollectorPhone(e.target.value)}
+                  placeholder={
+                    collectorType === 'self'
+                      ? 'Auto-filled from participant WhatsApp'
+                      : collectorType === 'poc'
+                      ? 'Auto-filled from POC contact'
+                      : 'Enter 10-digit mobile number'
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required={collectorType === 'other'}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBandModalTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Confirm &amp; Give Band</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

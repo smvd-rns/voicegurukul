@@ -8334,6 +8334,9 @@ export async function getCampRegistrationDeskDataAction(campId: string) {
         COALESCE(r.band_handed_over, false) AS band_handed_over,
         r.band_handed_over_at,
         r.band_handed_over_by,
+        r.band_collected_by_type,
+        r.band_collected_by_name,
+        r.band_collected_by_phone,
         r.poc_name,
         r.poc_contact,
         r.created_at
@@ -8363,6 +8366,9 @@ export async function updateRegistrationDeskStatusAction(params: {
   registrationIds: string[];
   checkedIn?: boolean;
   bandHandedOver?: boolean;
+  bandCollectedByType?: 'self' | 'poc' | 'other';
+  bandCollectedByName?: string;
+  bandCollectedByPhone?: string;
 }) {
   try {
     await ensureRegistrationDeskSchema();
@@ -8415,9 +8421,43 @@ export async function updateRegistrationDeskStatusAction(params: {
         setClauses.push(`band_handed_over_by = $${idx}`);
         queryParams.push(user.id);
         idx++;
+
+        const collectorType = params.bandCollectedByType || 'self';
+        const collectorName = (params.bandCollectedByName || '').trim();
+        const collectorPhone = (params.bandCollectedByPhone || '').trim();
+
+        setClauses.push(`band_collected_by_type = $${idx}`);
+        queryParams.push(collectorType);
+        idx++;
+
+        if (collectorType === 'self') {
+          setClauses.push(`band_collected_by_name = COALESCE(NULLIF($${idx}, ''), participant_name)`);
+          queryParams.push(collectorName);
+          idx++;
+          setClauses.push(`band_collected_by_phone = COALESCE(NULLIF($${idx}, ''), whatsapp)`);
+          queryParams.push(collectorPhone);
+          idx++;
+        } else if (collectorType === 'poc') {
+          setClauses.push(`band_collected_by_name = COALESCE(NULLIF($${idx}, ''), poc_name)`);
+          queryParams.push(collectorName);
+          idx++;
+          setClauses.push(`band_collected_by_phone = COALESCE(NULLIF($${idx}, ''), poc_contact)`);
+          queryParams.push(collectorPhone);
+          idx++;
+        } else {
+          setClauses.push(`band_collected_by_name = NULLIF($${idx}, '')`);
+          queryParams.push(collectorName);
+          idx++;
+          setClauses.push(`band_collected_by_phone = NULLIF($${idx}, '')`);
+          queryParams.push(collectorPhone);
+          idx++;
+        }
       } else {
         setClauses.push(`band_handed_over_at = NULL`);
         setClauses.push(`band_handed_over_by = NULL`);
+        setClauses.push(`band_collected_by_type = NULL`);
+        setClauses.push(`band_collected_by_name = NULL`);
+        setClauses.push(`band_collected_by_phone = NULL`);
       }
     }
 
@@ -8427,7 +8467,7 @@ export async function updateRegistrationDeskStatusAction(params: {
       WHERE camp_id = $1
         AND id = ANY($2::uuid[])
         AND COALESCE(is_cancelled, false) = false
-      RETURNING id, checked_in, checked_in_at, band_handed_over, band_handed_over_at, band_handed_over_by
+      RETURNING id, checked_in, checked_in_at, band_handed_over, band_handed_over_at, band_handed_over_by, band_collected_by_type, band_collected_by_name, band_collected_by_phone
     `;
 
     const res = await query(sql, queryParams);

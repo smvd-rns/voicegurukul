@@ -773,6 +773,9 @@ export interface CampRegistration {
   band_handed_over?: boolean;
   band_handed_over_at?: string;
   band_handed_over_by?: string;
+  band_collected_by_type?: 'self' | 'poc' | 'other' | null;
+  band_collected_by_name?: string | null;
+  band_collected_by_phone?: string | null;
   meals_served?: Record<string, boolean>;
   is_spot_registration?: boolean;
   spot_invited_by?: string;
