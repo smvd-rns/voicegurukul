@@ -14,6 +14,7 @@ import {
   markCampPaymentReconciledAction
 } from '@/app/dashboard/admin/camps/actions';
 import { calculateDynamicCampCost } from '@/lib/camp-cost';
+import CampTablePagination, { paginateItems } from '@/components/camps/CampTablePagination';
 
 interface CampFinancialAuditTabProps {
   camp: Camp;
@@ -30,6 +31,8 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'missing_booking' | 'confirmed' | 'failed' | 'abandoned'>('all');
   const [methodFilter, setMethodFilter] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
 
   // Inspection & Reconcile Modals State
   const [selectedTxn, setSelectedTxn] = useState<CampAuditTransaction | null>(null);
@@ -199,6 +202,10 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
     reconcileForm.participantType,
     reconcileForm.campTrack
   ]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter, methodFilter, pageSize]);
 
   // Filtered transactions list
   const filteredTransactions = useMemo(() => {
@@ -645,7 +652,7 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {filteredTransactions.map((txn, idx) => {
+            {paginateItems(filteredTransactions, currentPage, pageSize).map((txn, idx) => {
               const isMissingBooking = txn.booking_status === 'missing_booking';
               const isConfirmed = txn.booking_status === 'confirmed';
               const isFailed = txn.booking_status === 'failed';
@@ -1054,6 +1061,16 @@ export default function CampFinancialAuditTab({ camp, userAccess }: CampFinancia
               );
             })}
           </div>
+        )}
+        {!loading && !error && filteredTransactions.length > 0 && (
+          <CampTablePagination
+            currentPage={currentPage}
+            totalItems={filteredTransactions.length}
+            pageSize={pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={setPageSize}
+            itemLabel="transactions"
+          />
         )}
       </div>
 

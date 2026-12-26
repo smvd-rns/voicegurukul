@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Home, Building, Building2, Hotel, Users, Bed, BedDouble,
   Calendar, Search, Filter, Download, CheckCircle2, Clock,
@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import { Camp, CampRegistration } from '@/types';
 import { formatParticipantMealDate } from '@/lib/camp-cost';
 import CampAccommodationAllotmentBoard from './CampAccommodationAllotmentBoard';
+import CampTablePagination, { paginateItems } from './CampTablePagination';
 
 interface CampAccommodationTabProps {
   campId: string;
@@ -75,6 +76,8 @@ export default function CampAccommodationTab({
   // Pagination
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(20);
+  const [centerPage, setCenterPage] = useState<number>(1);
+  const [centerPageSize, setCenterPageSize] = useState<number>(20);
 
   // 1. Resolve Camp Capacity Configuration
   const accPricing = (camp?.accommodation_pricing || {}) as any;
@@ -498,11 +501,17 @@ export default function CampAccommodationTab({
   }, [filteredDevotees]);
 
   // Paginated List
-  const totalPages = Math.ceil(filteredDevotees.length / pageSize) || 1;
   const paginatedDevotees = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredDevotees.slice(start, start + pageSize);
+    return paginateItems(filteredDevotees, currentPage, pageSize);
   }, [filteredDevotees, currentPage, pageSize]);
+
+  const paginatedCenters = useMemo(() => {
+    return paginateItems(centerGroupedRoster, centerPage, centerPageSize);
+  }, [centerGroupedRoster, centerPage, centerPageSize]);
+
+  useEffect(() => {
+    setCenterPage(1);
+  }, [searchQuery, selectedDate, stayCategoryFilter, hotelFilter, templeFilter, centerFilter, waitingListOnly, cvPendingOnly, centerPageSize]);
 
   // 9. Excel Export Functionality
   const handleExportAccommodationExcel = () => {
@@ -1201,7 +1210,7 @@ export default function CampAccommodationTab({
                     No centers match the selected accommodation filters.
                   </div>
                 ) : (
-                  centerGroupedRoster.map((grp) => {
+                  paginatedCenters.map((grp) => {
                     const isExpanded = Boolean(expandedCenters[grp.center]);
                     return (
                       <div key={grp.center} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
@@ -1339,6 +1348,17 @@ export default function CampAccommodationTab({
                       </div>
                     );
                   })
+                )}
+                {centerGroupedRoster.length > 0 && (
+                  <CampTablePagination
+                    currentPage={centerPage}
+                    totalItems={centerGroupedRoster.length}
+                    pageSize={centerPageSize}
+                    onPageChange={setCenterPage}
+                    onPageSizeChange={setCenterPageSize}
+                    itemLabel="centers"
+                    className="rounded-xl border border-slate-200"
+                  />
                 )}
               </div>
             ) : (
@@ -1639,51 +1659,16 @@ export default function CampAccommodationTab({
                   </table>
                 </div>
 
-                {/* Pagination Row (with 20/30/50 per-page selector) */}
-                {filteredDevotees.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                    <div className="flex items-center gap-2 text-xs text-slate-600">
-                      <span>Rows per page:</span>
-                      <select
-                        aria-label="Rows per page"
-                        value={pageSize}
-                        onChange={(e) => {
-                          setPageSize(Number(e.target.value));
-                          setCurrentPage(1);
-                        }}
-                        className="px-2 py-1 border border-slate-200 rounded-lg bg-white text-xs font-bold text-slate-800 cursor-pointer"
-                      >
-                        <option value={20}>20</option>
-                        <option value={30}>30</option>
-                        <option value={50}>50</option>
-                        <option value={100}>100</option>
-                      </select>
-                      <span className="text-slate-500">
-                        Page {currentPage} of {totalPages} ({filteredDevotees.length} total)
-                      </span>
-                    </div>
-                    {totalPages > 1 && (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                          disabled={currentPage === 1}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold disabled:opacity-40 cursor-pointer"
-                        >
-                          Previous
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                          disabled={currentPage === totalPages}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold disabled:opacity-40 cursor-pointer"
-                        >
-                          Next
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                {/* Pagination Row (20 - 50 - 100 - All) */}
+                <CampTablePagination
+                  currentPage={currentPage}
+                  totalItems={filteredDevotees.length}
+                  pageSize={pageSize}
+                  onPageChange={setCurrentPage}
+                  onPageSizeChange={setPageSize}
+                  itemLabel="devotees"
+                  className="rounded-xl border border-slate-200"
+                />
               </>
             )}
           </div>

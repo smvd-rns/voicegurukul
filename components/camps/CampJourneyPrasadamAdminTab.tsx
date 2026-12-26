@@ -31,6 +31,7 @@ import {
   JourneyPrasadamOrder,
   JourneyPrasadamSlot,
 } from '@/lib/camps/journey-prasadam-types';
+import CampTablePagination, { paginateItems } from '@/components/camps/CampTablePagination';
 
 interface CampJourneyPrasadamAdminTabProps {
   campId: string;
@@ -68,6 +69,8 @@ export default function CampJourneyPrasadamAdminTab({
   const [searchTerm, setSearchTerm] = useState('');
   const [collectionFilter, setCollectionFilter] = useState<'all' | 'pending' | 'collected'>('all');
   const [slotFilter, setSlotFilter] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
   const [templeFilter, setTempleFilter] = useState<string>('all');
   const [centerFilter, setCenterFilter] = useState<string>('all');
 
@@ -367,6 +370,10 @@ export default function CampJourneyPrasadamAdminTab({
     });
   }, [orders, searchTerm, collectionFilter, slotFilter, templeFilter, centerFilter]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, collectionFilter, slotFilter, templeFilter, centerFilter, pageSize]);
+
   const stats = useMemo(() => {
     const totalOrders = filteredOrders.length;
     const totalMeals = filteredOrders.reduce((s, o) => s + Number(o.total_meal_count || 0), 0);
@@ -568,7 +575,7 @@ export default function CampJourneyPrasadamAdminTab({
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredOrders.map((order) => (
+              {paginateItems(filteredOrders, currentPage, pageSize).map((order) => (
                 <div
                   key={order.id}
                   className={`bg-white rounded-2xl border p-4 shadow-2xs transition-all ${
@@ -699,6 +706,15 @@ export default function CampJourneyPrasadamAdminTab({
                   </div>
                 </div>
               ))}
+              <CampTablePagination
+                currentPage={currentPage}
+                totalItems={filteredOrders.length}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="orders"
+                className="rounded-2xl border border-slate-200"
+              />
             </div>
           )}
         </div>

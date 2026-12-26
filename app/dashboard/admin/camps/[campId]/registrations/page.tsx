@@ -25,6 +25,7 @@ import { getJourneyPrasadamOrdersAction } from '@/app/dashboard/admin/camps/jour
 import { JourneyPrasadamOrder } from '@/lib/camps/journey-prasadam-types';
 import CampAccommodationTab from '@/components/camps/CampAccommodationTab';
 import CampFinancialAuditTab from '@/components/camps/CampFinancialAuditTab';
+import CampTablePagination, { paginateItems } from '@/components/camps/CampTablePagination';
 import SuperAdminPassTransferModal from '@/components/camps/SuperAdminPassTransferModal';
 import { calculateDynamicCampCost, formatParticipantMealDate } from '@/lib/camp-cost';
 import {
@@ -182,6 +183,10 @@ export default function CampRegistrationsAdminPage() {
   const [batchMethodFilter, setBatchMethodFilter] = useState<'all' | 'RAZORPAY' | 'ITT' | 'IDT' | 'DISCOUNT'>('all');
   const [batchStatusFilter, setBatchStatusFilter] = useState<'all' | 'processing' | 'completed' | 'rejected'>('all');
   const [expandedBatchId, setExpandedBatchId] = useState<string | null>(null);
+  const [batchPage, setBatchPage] = useState<number>(1);
+  const [batchPageSize, setBatchPageSize] = useState<number>(20);
+  const [refundPage, setRefundPage] = useState<number>(1);
+  const [refundPageSize, setRefundPageSize] = useState<number>(20);
 
   // Payout / Process Refund Modal State
   const [payoutModal, setPayoutModal] = useState<{
@@ -684,6 +689,10 @@ export default function CampRegistrationsAdminPage() {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchTerm, selectedTrack, selectedPayment, selectedRole, selectedTemple, selectedCenter, attendanceFilter, pageSize]);
+
+  useEffect(() => {
+    setBatchPage(1);
+  }, [batchSearchTerm, batchMethodFilter, batchStatusFilter, batchPageSize]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1231,6 +1240,10 @@ export default function CampRegistrationsAdminPage() {
   const [refundStatusFilter, setRefundStatusFilter] = useState<string>('all');
   const [refundMethodFilter, setRefundMethodFilter] = useState<string>('all');
   const [refundCenterFilter, setRefundCenterFilter] = useState<string>('all');
+
+  useEffect(() => {
+    setRefundPage(1);
+  }, [refundSearchTerm, refundStatusFilter, refundMethodFilter, refundCenterFilter, refundPageSize]);
 
   const { refundCenterOptions, refundMethodCounts } = useMemo(() => {
     const centerMap = new Map<string, number>();
@@ -3514,7 +3527,7 @@ export default function CampRegistrationsAdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y-2 divide-slate-200/80">
-                      {filteredRefundRequests.map((req) => {
+                      {paginateItems(filteredRefundRequests, refundPage, refundPageSize).map((req) => {
                         const isPending = req.status === 'pending';
                         const isRefunded = req.status === 'refunded';
                         const isRejected = req.status === 'rejected';
@@ -4022,6 +4035,14 @@ export default function CampRegistrationsAdminPage() {
                     </tbody>
                   </table>
                 </div>
+                <CampTablePagination
+                  currentPage={refundPage}
+                  totalItems={filteredRefundRequests.length}
+                  pageSize={refundPageSize}
+                  onPageChange={setRefundPage}
+                  onPageSizeChange={setRefundPageSize}
+                  itemLabel="requests"
+                />
               </div>
             )}
           </div>
@@ -4817,7 +4838,7 @@ export default function CampRegistrationsAdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredBatches.map((b) => {
+                      {paginateItems(filteredBatches, batchPage, batchPageSize).map((b) => {
                         const isPending = b.status === 'processing';
                         const isRejected = b.status === 'rejected';
                         const isExpanded = expandedBatchId === b.key;
@@ -5222,6 +5243,16 @@ export default function CampRegistrationsAdminPage() {
                     </tbody>
                   </table>
                 </div>
+              )}
+              {filteredBatches.length > 0 && (
+                <CampTablePagination
+                  currentPage={batchPage}
+                  totalItems={filteredBatches.length}
+                  pageSize={batchPageSize}
+                  onPageChange={setBatchPage}
+                  onPageSizeChange={setBatchPageSize}
+                  itemLabel="batches"
+                />
               )}
             </div>
           </div>

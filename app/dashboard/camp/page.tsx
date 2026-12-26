@@ -43,6 +43,7 @@ import {
 import CampPrasadamCard from '@/components/camps/CampPrasadamCard';
 import AdminCampQrScannerModal from '@/components/camps/AdminCampQrScannerModal';
 import CampDateExtensionModal from '@/components/camps/CampDateExtensionModal';
+import CampTablePagination, { paginateItems } from '@/components/camps/CampTablePagination';
 import CampJourneyPrasadamModal from '@/components/camps/CampJourneyPrasadamModal';
 import { getEnabledJourneyPrasadamCampIdsAction } from '@/app/dashboard/admin/camps/journey-prasadam-actions';
 import SearchableSelect from '@/components/ui/SearchableSelect';
@@ -717,6 +718,8 @@ function CampDashboardContent() {
   const [passCampFilter, setPassCampFilter] = useState<string>('all');
   const [passStatusFilter, setPassStatusFilter] = useState<'all' | 'confirmed' | 'waiting_list' | 'pending' | 'cancelled'>('all');
   const [passSubcampFilter, setPassSubcampFilter] = useState<string>('all');
+  const [passPage, setPassPage] = useState<number>(1);
+  const [passPageSize, setPassPageSize] = useState<number>(20);
 
   // Payout details
   const [cancelPayoutType, setCancelPayoutType] = useState<'UPI' | 'BANK'>('UPI');
@@ -1771,6 +1774,10 @@ const displayedRegistrations = useMemo(() => {
   }
   return list;
 }, [userRegistrations, isManager, passViewFilter, passStatusFilter, passCampFilter, passSubcampFilter, passSearchTerm, userRefunds]);
+
+useEffect(() => {
+  setPassPage(1);
+}, [passViewFilter, passStatusFilter, passCampFilter, passSubcampFilter, passSearchTerm, passPageSize]);
 
 const selectedDevotee = useMemo(() => {
   return centerDevotees.find((d) => d.id === selectedDevoteeId) || null;
@@ -3967,8 +3974,9 @@ return (
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3.5 sm:gap-4">
-              {displayedRegistrations.map((reg) => {
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3.5 sm:gap-4">
+                {paginateItems(displayedRegistrations, passPage, passPageSize).map((reg) => {
                 const { refund, partialRefund, isWaitingList, isCompleted, isCancelled, isPendingRefund, isPendingApproval } = resolveCampPassState(reg, userRefunds);
                 const tokenNumber = (reg as any).serial_no || (reg as any).token_no || 1;
 
@@ -4260,6 +4268,16 @@ return (
                   </div>
                 );
               })}
+              </div>
+              <CampTablePagination
+                currentPage={passPage}
+                totalItems={displayedRegistrations.length}
+                pageSize={passPageSize}
+                onPageChange={setPassPage}
+                onPageSizeChange={setPassPageSize}
+                itemLabel="passes"
+                className="rounded-2xl border border-gray-200 shadow-2xs"
+              />
             </div>
           )}
         </div>
